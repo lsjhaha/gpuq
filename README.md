@@ -1,41 +1,88 @@
-# GPUQ — a job queue for shared GPU servers
+# GPUQ
 
-**English** · [简体中文](README.zh-CN.md) · [Download v0.3.0](https://github.com/lsjhaha/gpuq/releases/tag/v0.3.0)
+**A GPU queue and experiment tracker for research labs running on shared Linux servers.**
 
-Give a job a GPU count and a list of hosts it can run on. GPUQ watches those hosts and starts the job when one has the cards it needs. The web interface shows who is using each GPU, which training runs still need evaluation, and how their results compare in TensorBoard.
+**English** · [简体中文](README.zh-CN.md) · [Download GPUQ Web](https://github.com/lsjhaha/gpuq/releases/download/v0.3.1/gpuq-web-v0.3.1.tar.gz) · [Setup guide](gpuq-web/README.md) · [Windows app](docs/windows.md)
 
-| Edition | Download | Guide |
-| --- | --- | --- |
-| **GPUQ Web** (Linux / WSL2) | [Web archive with prebuilt frontend](https://github.com/lsjhaha/gpuq/releases/download/v0.3.0/gpuq-web-v0.3.0.tar.gz) | [Local setup](gpuq-web/README.md#local-setup) · [Connect SSH servers](gpuq-web/README.md#connect-your-servers) |
-| **GPU Server Control** (Windows desktop) | [Portable EXE](https://github.com/lsjhaha/gpuq/releases/download/v0.3.0/GPU_Server_Control.exe) | [Server setup, queues and environment migration](docs/windows.md) |
+You left 24 runs overnight. By morning, all four methods have finished on three datasets. Two jobs are still queued. One ran out of memory. Which runs need your attention before you can finish the table?
 
-## GPUs and the job queue
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="gpuq-web/docs/images/transfer-dark-en.png">
+  <img src="gpuq-web/docs/images/transfer-en.png" alt="Six datasets by four fine-tuning methods. Eighteen runs finished, three are running, two are queued and one failed.">
+</picture>
 
-![Three hosts in the fleet view, with two processes sharing GPU 0 on atlas-01](gpuq-web/docs/images/fleet-en.png)
+In this [sample sweep](gpuq-web/docs/examples/transfer.json), open **Food-101 × Full fine-tune** to see the error. The two waiting jobs are both on SUN397. You can export the table as CSV.
 
-Open a GPU to see the PID and memory use of each process. On GPU 0 of `atlas-01`, the green chip links to a GPUQ job. The gray chip belongs to another user sharing the card.
+GPUQ Web runs under your account and connects to the lab's servers over SSH. Submit a sweep to a shared queue, follow each training run through evaluation, and compare the results in TensorBoard. Keep the dataset names, config paths and metric tags you use in your paper and code.
 
-![Queue diagnostics for an eight-GPU job with three free cards on its only eligible host](gpuq-web/docs/images/queue-en.png)
+## Try it with a coding agent
 
-Why is `train-8gpu` still queued? It needs eight GPUs together and allows only `atlas-01`, which has three free. If the job can run elsewhere, list those hosts in its manifest. The scheduler checks each eligible host for a fit.
+Paste this into Codex, Claude Code or another agent with terminal access on Linux or WSL2.
 
-## Training and evaluation
+> Deploy https://github.com/lsjhaha/gpuq locally using gpuq-web/DEPLOY.md, verify the sandbox shows 18 of 24 runs complete, and give me the dashboard URL.
 
-![A matrix with a row for each seed and a selected evaluation cell showing its checkpoint input](gpuq-web/docs/images/matrix-en.png)
+The sandbox includes three simulated servers and a CPU training example. The matrix above is a sample report you can import without launching GPU jobs. [Install manually](gpuq-web/README.md#local-setup) · [Connect your servers](gpuq-web/README.md#connect-your-servers)
 
-Each row is one seed. Open an evaluation cell to see which training checkpoint it reads. Matrices can also use datasets, methods or the setting names from your project. Mark an evaluation as manual to leave it for later. It appears in the evaluation audit when its inputs are ready. [Manifest preview and evaluation examples](gpuq-web/README.md#experiment-manifests)
+## One queue across the lab
 
-## TensorBoard
+Your usual machine is busy and a second server has room. List both in the job's allowed hosts. GPUQ checks GPU type, memory and card count on each eligible machine and starts the job when one can fit it.
 
-![Training loss and held-out RMSE for three learning rates, with consistent colors across both TensorBoard charts](gpuq-web/docs/images/curves-en.png)
+![Overview of three hosts with per-GPU memory, utilization and individual processes](gpuq-web/docs/images/fleet-en.png)
 
-Training loss is on the left. On the right, each point is the held-out RMSE measured from a saved checkpoint. Both plots use training steps on the horizontal axis. At step 59 the run with learning rate 0.14 reaches 0.0082 RMSE, compared with 0.3577 at 0.04. The included CPU example reproduces these curves. [Reproduce the comparison](gpuq-web/README.md#tensorboard)
+On GPU 0 of `atlas-01`, the green process links to a GPUQ job. The gray process belongs to someone else sharing the card.
 
-## Environments and CLI
+**Why is an eight-GPU run still waiting?** This job allows only `atlas-01`, which has three free cards. Queue diagnostics show the constraint and the available capacity on each eligible host.
 
-- To move a Conda environment, choose its source host, target host and name. Enter modules to import on the target as a final check. [Migration screen](gpuq-web/README.md#conda-environments)
-- Use `gpuq-web plan` to preview a manifest and `gpuq-web progress` to check a run from the terminal. Agents can discover the experiment conventions and commands from a running instance. [CLI and agents](gpuq-web/README.md#cli-and-agents)
+![Queue diagnostics for train-8gpu with three available GPUs on its only allowed host](gpuq-web/docs/images/queue-en.png)
 
-## License
+## From a sweep to a paper table
 
-GPUQ Web uses the [MIT license](gpuq-web/LICENSE). The [desktop guide](docs/windows.md#license) covers the license status of the original Windows app and queue runner.
+Use datasets and methods as the two axes of a matrix. Add seeds as a third dimension and switch between them. A later batch can extend the same grid. Repeated combinations get their own slices, so you can still inspect the earlier runs.
+
+**Before submission**, preview the number of stages, the eligible hosts and the checkpoint each evaluation will read. This example expands two seeds into four stages.
+
+<img src="gpuq-web/docs/images/plan-en.png" width="684" alt="Preview of two training stages and two evaluations linked by train.checkpoint">
+
+**During training**, follow steps, epochs or percentages using an existing TensorBoard scalar. Open a cell for its job and input details. Here the evaluation takes its model from `train.checkpoint`.
+
+![Progress matrix with the evaluation input and the training stage that produced it](gpuq-web/docs/images/matrix-en.png)
+
+**When training finishes**, the evaluation audit shows which checkpoints still need a score. If you held evaluation for later, choose **Run evaluation** on the ready stage. The training run stays intact.
+
+![Evaluation audit with a ready input and a pending manual evaluation](gpuq-web/docs/images/audit-en.png)
+
+[Submit your first sweep](gpuq-web/README.md#experiment-manifests) · [Run a missing evaluation](gpuq-web/README.md#evaluation-audit)
+
+## Compare checkpoints in TensorBoard
+
+The sandbox trains the same regression model at three learning rates. The left chart tracks training loss. The right chart shows held-out RMSE at 13 saved checkpoints. Both use training step on the horizontal axis, so you can compare the same point in training.
+
+![TensorBoard showing three learning rates with consistent colors for training loss and evaluation RMSE](gpuq-web/docs/images/curves-en.png)
+
+Use your framework's standard TensorBoard writer with `TENSORBOARD_LOG_DIR`. GPUQ opens TensorBoard inside the experiment page. [Reproduce these curves](gpuq-web/README.md#tensorboard)
+
+## Work from the terminal
+
+The web interface, CLI and coding agents use the same experiment records. From the GPUQ Web directory, preview and submit the sandbox example with a stable key. Reusing the key for the same submission returns the original run.
+
+```bash
+./scripts/gpuq-web example > experiment.json
+./scripts/gpuq-web plan experiment.json
+./scripts/gpuq-web run experiment.json --key demo/learning-rate/v1
+```
+
+Use `./scripts/gpuq-web guide` for project naming, checkpoint inputs and TensorBoard conventions. [CLI and agent setup](gpuq-web/README.md#cli-and-agents)
+
+<details>
+<summary><strong>Moving a run to a server that lacks its Conda environment?</strong></summary>
+
+Choose the source environment and destination host, then list modules to import after the transfer. GPUQ checks the archive and verifies the restored environment on the target. [Conda setup](gpuq-web/README.md#conda-environments)
+
+![Conda migration across two servers with a torch import check](gpuq-web/docs/images/conda-en.png)
+
+</details>
+
+## Downloads and license
+
+- **[GPUQ Web for Linux and WSL2](https://github.com/lsjhaha/gpuq/releases/tag/v0.3.1)** includes the prebuilt interface. It starts in English. Choose **简体中文** below the theme controls to switch languages. [MIT license](gpuq-web/LICENSE)
+- **[GPU Server Control for Windows](https://github.com/lsjhaha/gpuq/releases/download/v0.3.1/GPU_Server_Control.exe)** is the original desktop client for GPU monitoring, queues and environment migration. [Desktop guide and licensing](docs/windows.md#license)

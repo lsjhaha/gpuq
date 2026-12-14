@@ -10,12 +10,17 @@ On `atlas-01`, GPU 0 has two processes. The green chip links to the GPUQ job. Th
 
 ## Local setup
 
+Paste this into an agent with terminal access to try the [sandbox deployment](DEPLOY.md).
+
+> Deploy https://github.com/lsjhaha/gpuq locally using gpuq-web/DEPLOY.md, verify the sandbox shows 18 of 24 runs complete, and give me the dashboard URL.
+
+
 The sandbox includes three simulated servers and a regression example that trains on the CPU. On Linux or WSL2, install Python 3.10 or 3.11 with venv support. The release archive includes the built web interface.
 
 ```bash
-curl -fLO https://github.com/lsjhaha/gpuq/releases/download/v0.3.0/gpuq-web-v0.3.0.tar.gz
-tar -xzf gpuq-web-v0.3.0.tar.gz
-cd gpuq-web-v0.3.0
+curl -fLO https://github.com/lsjhaha/gpuq/releases/download/v0.3.1/gpuq-web-v0.3.1.tar.gz
+tar -xzf gpuq-web-v0.3.1.tar.gz
+cd gpuq-web-v0.3.1
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r backend/requirements.txt
@@ -24,7 +29,7 @@ python -m pip install -r backend/requirements.txt
 
 For a Git checkout, start in the repository’s `gpuq-web/` directory. Set up the Python environment as above, then run `(cd web && npm ci && npm run build)` using Node.js 20 and npm before starting the server.
 
-Open [localhost:5182](http://127.0.0.1:5182). The dashboard picks English or Simplified Chinese from your browser settings. The language selector beside the theme controls also switches the embedded TensorBoard. GPUQ remembers your choice on this browser.
+Open [localhost:5182](http://127.0.0.1:5182). GPUQ opens in English on your first visit. To switch to Simplified Chinese, choose **简体中文** below the light and dark controls in the sidebar. The setting also applies to TensorBoard and persists in this browser.
 
 GPUQ creates the sample runs on the first launch of a sandbox. To try a fresh set after upgrading, run
 
@@ -63,6 +68,18 @@ Open **Experiments**, select **vision / toy-v1**, then **Progress matrix**. Each
 
 ![Two seeds in the learning-rate experiment with their train and evaluate stages and checkpoint input](docs/images/matrix-en.png)
 
+### A six-dataset sweep
+
+Import this [sample report](docs/examples/transfer.json) into the sandbox. It records 24 combinations without scheduling jobs.
+
+```bash
+./scripts/gpuq-web import docs/examples/transfer.json --key demo/transfer/v1
+```
+
+Select **Vision Lab / transfer-v1**. Open the failed cell on Food-101 to see the error. For a report from your own scheduler, keep the source name stable and update the timestamp and cells on each import. Use a new key for each revision.
+
+![Six datasets, four methods and 18 completed runs](docs/images/transfer-en.png)
+
 ## Evaluation audit
 
 To hold evaluations for later, set `stages.evaluate.when` to `manual` before submitting under a new key. In **Evaluation audit**, select **Run evaluation** beside a ready stage. The CLI exposes the same operations. Replace the IDs below with the ones from your run and audit.
@@ -90,6 +107,9 @@ At step 59 the raw RMSE is **0.3577** for learning rate 0.04, **0.0735** for 0.0
 For your own project, use the standard TensorBoard writer in both training and evaluation. Write to `TENSORBOARD_LOG_DIR` and close the writer when the stage ends. Use your project's setting names, metric tags and checkpoint paths in the manifest.
 
 ## Connect your servers
+
+> Set up a separate GPUQ Web SSH instance using only the hosts I list, test the connections, and show me the available GPUs before submitting any jobs.
+
 
 GPUQ Web runs on loopback for one operator. The API uses that operator's SSH credentials and has no application login. Use an SSH tunnel to view a remote instance.
 

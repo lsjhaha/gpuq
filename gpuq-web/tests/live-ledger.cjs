@@ -20,6 +20,7 @@ async function main(){
     const page=await browser.newPage({locale:'zh-CN'}),errors=[]
     page.on('pageerror',e=>errors.push(String(e)))
     await page.goto(base+'/#/experiments?project='+project+'&protocol='+protocol)
+    await page.getByRole('combobox',{name:'Language / 语言'}).selectOption('zh')
     const grid=page.locator('.progress-grid table'),sel=page.locator('.filters select').nth(1)
     await grid.getByText('north',{exact:true}).waitFor()
     const b=await post('runs',{...plan,matrix:{dataset:['south'],method:['B']}})
