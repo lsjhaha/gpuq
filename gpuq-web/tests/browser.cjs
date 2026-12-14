@@ -90,7 +90,8 @@ async function main(){
       assert.equal(await heading.evaluate(el=>getComputedStyle(el).color),'rgb(225, 233, 240)',route+' night heading')
     }
     await p.goto(base+'/#experiments')
-    await p.locator('.filters select').first().selectOption({label:'Vision Lab / regression-v1'})
+    await p.locator('.scope-picker').click()
+    await p.locator('.scope-menu [role=option]').filter({hasText:'Vision Lab / regression-v1'}).click()
     await p.locator('.progress-grid table').waitFor()
     await p.getByRole('button',{name:'TensorBoard',exact:true}).click()
     const board=p.frameLocator('iframe.native-board')
@@ -141,11 +142,14 @@ async function main(){
     await board.locator('body:not(.dark-mode)').waitFor()
     await night.click()
     await board.locator('body.dark-mode').waitFor()
-    const runSelect=p.locator('.filters select').nth(1)
-    await runSelect.selectOption({label:'lr-0.04 · 跟随更新'});await p.locator('.versions summary').click();await p.getByLabel('历史版本',{exact:true}).selectOption('1')
+    const runSelect=p.locator('.experiment-picker')
+    await runSelect.click()
+    await p.locator('.experiment-menu [role=option]').filter({hasText:'lr-0.04'}).click()
+    await p.locator('.versions summary').click();await p.getByLabel('历史版本',{exact:true}).selectOption('1')
     await board.getByText('/RMSE',{exact:true}).first().waitFor()
     assert((await p.locator('iframe.native-board').getAttribute('src')).includes('/run-1/'))
-    await runSelect.selectOption('')
+    await runSelect.click()
+    await p.locator('.experiment-menu [role=option]').filter({hasText:'该协议全部实验'}).click()
     await board.getByText('/RMSE',{exact:true}).first().waitFor()
     const out=process.env.SCREENSHOT_DIR
     if(out){fs.mkdirSync(out,{recursive:true});await p.screenshot({animations:'disabled',path:path.join(out,'gpuq-v2-results.png')})}

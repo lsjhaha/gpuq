@@ -7,6 +7,8 @@ def display_component(label, taken):
     base = re.sub(r"[/\\\x00-\x1f]", "_", label).strip(". ") or "实验"
     while len(base.encode()) > 220:
         base = base[:-1]
+    from native_board import local_name
+    base = local_name(base)
     name, ordinal = base, 1
     while name.casefold() in taken:
         ordinal += 1

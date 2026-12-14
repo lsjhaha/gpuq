@@ -3,8 +3,30 @@
     <div class="actions"><el-button @click="openEditor('tb')">{{ uiText('导入 TensorBoard 日志') }}</el-button><el-button :icon="Upload" @click="openEditor('import')">{{ uiText('导入结果') }}</el-button><el-button :icon="Plus" type="primary" @click="openEditor('plan')">{{ uiText('提交实验') }}</el-button></div>
   </div>
   <el-alert v-if="error" type="error" :title="error" :closable="false"/>
-  <div class="filters"><el-icon aria-hidden="true"><Filter/></el-icon><label>{{ uiText('比较范围') }} <select v-model="group"><option v-for="g in groups" :key="g" :value="g">{{ groupLabel(g) }}</option></select></label>
-    <label>{{ uiText('实验') }} <select :value="selectedFamily?'live-'+selectedFamily:''" @change="runFilter=($event.target as HTMLSelectElement).value"><option value="">{{ uiText('该协议全部实验') }}</option><option v-for="r in families" :value="'live-'+r.family" :key="r.family">{{ r.experiment }} {{ uiText('· 跟随更新') }}</option></select></label>
+  <div class="filters"><el-icon aria-hidden="true"><Filter/></el-icon><div class="scope-field">
+      <span>{{ uiText('比较范围') }}</span>
+      <el-select v-model="group" :aria-label="uiText('比较范围')" class="scope-picker" popper-class="scope-menu activity-menu" :fit-input-width="true">
+        <template #label="{ label, value }">
+          <ScopeOption :name="label" :activity="activityByScope.get(value) || {}"/>
+        </template>
+        <el-option v-for="g in scopeOptions" :key="g.key" :value="g.key" :label="g.label">
+          <ScopeOption :name="g.label" :activity="g.activity"/>
+        </el-option>
+      </el-select>
+    </div>
+    <div class="scope-field experiment-field">
+      <span>{{ uiText('实验') }}</span>
+      <el-select :model-value="selectedFamily ? 'live-'+selectedFamily : 'all'" @update:model-value="runFilter=$event==='all'?'':$event"
+                 :aria-label="uiText('实验')" class="experiment-picker" popper-class="experiment-menu activity-menu" :fit-input-width="true">
+        <template #label="{ label }">
+          <ScopeOption :name="label" :activity="selectedActivity"/>
+        </template>
+        <el-option value="all" :label="uiText('该协议全部实验')"/>
+        <el-option v-for="item in experimentOptions" :key="item.key" :value="item.key" :label="item.label">
+          <ScopeOption :name="item.label" :activity="item.activity"/>
+        </el-option>
+      </el-select>
+    </div>
     <details v-if="selectedFamily" :key="selectedFamily" class="versions" @toggle="historyOpen=($event.target as HTMLDetailsElement).open"><summary>{{ uiText('Versions ({0})', historyEntries.length) }}</summary><select v-if="historyOpen" :aria-label="uiText('历史版本')" v-model="runFilter"><option :value="'live-'+selectedFamily">{{ uiText('跟随最新') }}</option><option v-for="r in historyEntries" :value="String(r.id)" :key="r.id">{{ r.as_of || runLabel(r) }}</option></select></details>
     <span v-if="runFilter && !runFilter.startsWith('live-')">{{ uiText('正在查看历史版本') }} <button @click="runFilter='live-'+selectedFamily">{{ uiText('回到最新') }}</button></span></div>
   <div class="result-nav"><div class="result-tabs" role="group" :aria-label="uiText('实验视图')">
@@ -15,7 +37,7 @@
   <el-empty v-else-if="layout==='board'" :description="uiText('提交实验或导入日志后可查看 TensorBoard')"/>
   <section v-else class="panel ledger"><div class="chart-head"><h2>{{ uiText('实验台账') }}</h2><div class="actions">
       <label v-if="layout==='matrix' && !runFilter && families.length>1">{{ uiText('矩阵实验') }}
-        <select v-model="focusFamily"><option v-for="r in families" :value="r.family" :key="r.family">{{ r.experiment }}</option></select>
+        <select v-model="focusFamily"><option v-for="r in families" :value="r.family" :key="r.family">{{ experimentLabel(r) }}</option></select>
       </label>
       <el-button v-if="availableRows.some(s=>s.state==='manual')" size="small" @click="release">{{ uiText('只补就绪评测') }}</el-button>
       <select :aria-label="uiText('阶段状态')" v-model="status"><option value="">{{ uiText('全部状态') }}</option><option v-for="s in statuses" :key="s" :value="s">{{ label(s) }}</option></select>
@@ -69,6 +91,7 @@ import ProgressGrid from '@/components/ProgressGrid.vue'
 import BoardPanel from '@/components/BoardPanel.vue'
 import EvaluationAudit from '@/components/EvaluationAudit.vue'
 import ExperimentChanges from '@/components/ExperimentChanges.vue'
+import ScopeOption from '@/components/ScopeOption.vue'
 import {combineRuns} from '@/stores/ledger'
 import {theme} from '@/stores/theme'
 const runs=ref<any[]>([]),group=ref(''),runFilter=ref(''),status=ref('')
@@ -82,6 +105,16 @@ const keyOf=(r:any)=>JSON.stringify([r.project,r.protocol])
 const groupLabel=(g:string)=>JSON.parse(g).join(' / ')
 const catalog=ref<any[]>([])
 const groups=computed(()=>catalog.value.map(keyOf))
+type Activity = Record<string, number>
+function priority(activity: Activity) {
+  if (activity.running || activity.snapshot_running) return 0
+  if (activity.queued || activity.snapshot_queued) return 1
+  return 2
+}
+const scopeOptions = computed(() => catalog.value.map(g => ({
+  key:keyOf(g), label:groupLabel(keyOf(g)), activity:g.activity || {}
+})).sort((a,b)=>priority(a.activity)-priority(b.activity)))
+const activityByScope = computed(() => new Map(scopeOptions.value.map(item => [item.key, item.activity])))
 const tabs=[{id:'matrix',label:'实验矩阵'},{id:'stage',label:'阶段明细'},{id:'summary',label:'指标汇总'},{id:'audit',label:'评测对账'},{id:'board',label:'TensorBoard'}]
 const gridPanel=ref<InstanceType<typeof ProgressGrid>>()
 const layout=ref('matrix'),focusFamily=ref('')
@@ -89,6 +122,16 @@ const entries=ref<any[]>([])
 const families=computed(()=>entries.value.filter(r=>r.current).filter((r,i,all)=>all.findIndex(v=>v.family===r.family)===i))
 const historyOpen=ref(false)
 const selectedFamily=computed(()=>runFilter.value.startsWith('live-')?runFilter.value.slice(5):entries.value.find(r=>String(r.id)===runFilter.value)?.family||'')
+function experimentLabel(r: any) {
+  const detail = r.source || r.axes?.join(' × ')
+  return detail && families.value.some(f => f.family !== r.family && f.experiment === r.experiment)
+    ? r.experiment + ' · ' + detail : r.experiment
+}
+const experimentOptions = computed(() => families.value.map(r => ({
+  key: 'live-' + r.family, label: experimentLabel(r), activity: r.activity || {}
+})).sort((a,b) => priority(a.activity) - priority(b.activity)))
+// A pinned version must never inherit the latest submission's live badge.
+const selectedActivity = computed(() => experimentOptions.value.find(o => o.key === runFilter.value)?.activity || {})
 const historyEntries=computed(()=>entries.value.filter(r=>r.family===selectedFamily.value))
 const loaded=computed(()=>runs.value.filter(r=>keyOf(r)===group.value && (!runFilter.value||runFilter.value===String(r.id)||runFilter.value==='live-'+r.family)))
 const rows=computed(()=>loaded.value.flatMap(r=>r.stages.map((s:any)=>({...s,snapshot:r.snapshot,experiment:r.experiment,runId:r.id}))))
@@ -139,7 +182,7 @@ function message(e:any){return e.response?.data?.error||e.message}
 async function loadGroup(){
  const selected=group.value;if(!selected)return
  const [project,protocol]=JSON.parse(selected),current=++generation
- const {data:index}=await axios.get('/api/v2/ledger',{params:{project,protocol}})
+ const {data:index}=await axios.get('/api/v2/ledger',{params:{project,protocol,activity:1}})
  if(current!==generation)return
  entries.value=index
  if(!families.value.some(r=>r.family===focusFamily.value))focusFamily.value=families.value[0]?.family||''
@@ -166,7 +209,7 @@ async function loadGroup(){
  }))
  if(current===generation && filter===runFilter.value)runs.value=records
 }
-async function load(){if(polling)return;polling=true;try{catalog.value=(await axios.get('/api/v2/groups')).data;if(group.value)await loadGroup();error.value=''}catch(e){error.value=message(e)}finally{polling=false}}
+async function load(){if(polling)return;polling=true;try{catalog.value=(await axios.get('/api/v2/groups?activity=1')).data;if(group.value)await loadGroup();error.value=''}catch(e){error.value=message(e)}finally{polling=false}}
 const advanced=ref(false),manual=ref(false),starterHosts=ref<string[]>([]),starterOptions=ref<string[]>([])
 const starter=ref<Record<string,string>>({}),templatePlan=ref<any>()
 const starterFields=[['project','项目'],['experiment','实验设置'],['protocol','评测协议'],['workspace','工作目录'],['train','训练命令'],['checkpoint','训练产物（相对输出目录）'],['evaluate','评测命令']]
@@ -226,6 +269,23 @@ onMounted(()=>{load();timer=setInterval(load,5000)});onBeforeUnmount(()=>clearIn
 .starter{display:grid;gap:8px;margin:10px 0}.starter label{display:grid;gap:4px}.starter input:not([type=checkbox]){width:100%;padding:6px;color:var(--ink);background:var(--surface);border:1px solid var(--line)}.starter input[type=checkbox]{justify-self:start}.receipt{color:var(--ink);background:var(--surface)}.versions select{display:block;max-width:min(80vw,480px)}.versions summary{cursor:pointer;color:var(--accent)}
 .filters,.chart-head{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 .filters{padding:10px 0 14px;border-bottom:1px solid var(--line);margin-bottom:16px}
+.scope-field { display:flex; align-items:center; gap:8px; color:var(--mute); font-size:13px; white-space:nowrap; max-width:100% }
+.scope-picker { width:min(454px,calc(100vw - 130px)); min-width:0 }
+.experiment-field { flex:1 1 380px; min-width:0; max-width:min(100%,600px) }
+.experiment-picker { flex:1; min-width:0 }
+.scope-field :deep(.el-select__placeholder) { display:flex; align-items:center; color:var(--ink) }
+:global(.scope-menu .el-select-dropdown__item) { padding:0 14px; height:38px; line-height:38px }
+:global(.experiment-menu .el-select-dropdown__item) { height:auto; line-height:1.45; padding:9px 12px }
+:global(.experiment-menu .scope-name) { white-space:normal; overflow-wrap:anywhere }
+:global(.activity-menu .el-select-dropdown__item.is-selected) { background:var(--raised); color:var(--accent) }
+@media(max-width:600px) {
+  .filters .scope-field { width:100%; flex-wrap:wrap; gap:4px }
+  .filters > .el-icon { display:none }
+  .scope-picker, .experiment-picker { width:100%; flex:auto }
+  :global(.scope-menu .el-select-dropdown__item) { height:auto; line-height:1.45; padding:9px 10px }
+  .scope-field :deep(.el-select__placeholder) { position:relative; top:auto; transform:none; line-height:1.45 }
+  .scope-field :deep(.scope-name), :global(.scope-menu .scope-name) { white-space:normal; overflow-wrap:anywhere }
+}
 .filters .el-icon{color:var(--mute)}.filters label{display:flex;align-items:center;gap:8px;color:var(--mute);font-size:13px}
 select{padding:5px 8px;color:var(--ink);border:1px solid #b7c3cf;border-radius:4px;background:white;max-width:100%;font-size:13px}
 .chart-head{margin-bottom:10px;justify-content:space-between}.chart-head h2{font-size:17px;margin:0;letter-spacing:-.03em}

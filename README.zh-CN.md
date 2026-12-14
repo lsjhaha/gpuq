@@ -2,7 +2,7 @@
 
 **在实验室的多台 GPU 服务器上排队跑实验，跟踪每组训练和评测。**
 
-[English](README.md) · **简体中文** · [下载 GPUQ Web](https://github.com/lsjhaha/gpuq/releases/download/v0.3.1/gpuq-web-v0.3.1.tar.gz) · [使用指南](gpuq-web/README.zh-CN.md) · [Windows 桌面版](docs/windows.zh-CN.md)
+[English](README.md) · **简体中文** · [下载 GPUQ Web](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/gpuq-web-v0.4.0.tar.gz) · [使用指南](gpuq-web/README.zh-CN.md) · [下载 Windows 版](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/GPUQ-Desktop-0.4.0-x64.exe) · [单机 CLI](queue_runner/README.zh-CN.md)
 
 昨晚把 4 种微调方法放到 6 个数据集上跑。早上起来，24 组实验跑完了 18 组。剩下的 6 组里，哪些还在跑，哪些没排到卡，哪些需要你处理？
 
@@ -84,5 +84,6 @@ agent 可以用 `./scripts/gpuq-web guide` 读取工程命名、checkpoint 依�
 
 ## 下载与许可
 
-- **[GPUQ Web · Linux / WSL2](https://github.com/lsjhaha/gpuq/releases/tag/v0.3.1)** 内含编译好的网页，首次打开默认英文。点左侧栏日夜模式下方的 **English**，选择 **简体中文**。[MIT 许可证](gpuq-web/LICENSE)
-- **[GPU Server Control · Windows](https://github.com/lsjhaha/gpuq/releases/download/v0.3.1/GPU_Server_Control.exe)** 是原有的桌面客户端，支持 GPU 监控、作业排队和环境迁移。[桌面版说明与许可](docs/windows.zh-CN.md#许可证)
+- **[GPUQ Web · Linux / WSL2](https://github.com/lsjhaha/gpuq/releases/tag/v0.4.0)** 内含编译好的网页，首次打开默认英文。点左侧栏日夜模式下方的 **English**，选择 **简体中文**。[MIT 许可证](gpuq-web/LICENSE)
+- **[GPUQ Desktop · Windows x64](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/GPUQ-Desktop-0.4.0-x64.exe)** 内置同一套网页、调度器、TensorBoard 和命令行。双击桌面图标体验沙箱，连接实验室服务器请打开开始菜单里的 **GPUQ SSH**。[安装与升级](docs/windows.zh-CN.md)
+- **[单机 gpuq · Linux](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/gpuq)** 适合只在一台机器上排队的用户。通过 SSH 登录后，直接在终端预览任务、查看队列和诊断等待原因。[单机使用指南](queue_runner/README.zh-CN.md)

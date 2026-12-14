@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -15,7 +16,7 @@ if args and args[0].startswith("--api-url="):
     args = ["--api-url",args[0].split("=",1)[1],*args[1:]]
 if args[:1] == ["--api-url"]:
     if len(args) < 3 or not args[1]:
-        sys.exit("usage: gpuq-v2 --api-url URL COMMAND")
+        sys.exit("usage: gpuq-web --api-url URL COMMAND")
     endpoint, args = args[1], args[2:]
 if not endpoint:
     config = Path.home() / ".config/gpuq-v2/url"
@@ -44,14 +45,23 @@ for op in ("guide","capabilities","example","groups","status","runs","ledger","p
     if op in ("ledger","runs"):
         cmd.add_argument("--project", required=op=="ledger")
         cmd.add_argument("--protocol", default="default" if op=="ledger" else None)
+    if op == "ledger":
+        cmd.add_argument("--current", action="store_true", help="one summary per experiment with axes, batch counts and current activity")
     if op == "progress":
+        cmd.add_argument("--watch", action="store_true", help="print changes until completion or Ctrl+C")
+        cmd.add_argument("--interval", type=int, default=5, help="polling interval in seconds (default: 5)")
         cmd.add_argument("--since", metavar="REV")
         cmd.add_argument("--follow", action="store_true", help="follow newer publications from the same external experiment")
     if op == "guide":
         cmd.add_argument("--local", action="store_true", help="read the bundled experiment skill offline")
 
+if args == ["--version"]:
+    print("gpuq-web 0.4.0")
+    sys.exit()
 if not args or args[0] in ("--help","-h","help"):
     parser.print_help()
+    print("Active experiments: ledger --project NAME --protocol NAME --current")
+    print("Watch a run: progress RUN_ID --watch [--interval 5] [--json]")
     print("Fleet commands include free, mode, jobs, job, logs, submit, preflight, servers, migrate-conda and migration.")
     sys.exit()
 if args[0] not in sub.choices:
@@ -65,6 +75,8 @@ if args[0] not in sub.choices:
         sys.exit(str(exc))
 
 a = parser.parse_args(args)
+if a.op == "progress" and a.interval < 1:
+    parser.error("interval must be positive")
 if hasattr(a, "id") and a.id <= 0:
     parser.error("ID must be positive")
 guide = Path(__file__).resolve().parents[1] / "skills/gpuq-experiments/SKILL.md"
@@ -94,6 +106,8 @@ if a.op in ("plan","import","run"):
         headers["Idempotency-Key"] = a.key
 elif a.op in ("ledger","runs"):
     params = {k:getattr(a,k) for k in ("project","protocol") if getattr(a,k) is not None}
+    if a.op == "ledger" and a.current:
+        params["activity"] = "1"
 elif a.op == "lookup":
     route = "submissions/by-key"
     params = {"key":a.key}
@@ -121,13 +135,66 @@ if body is not None:
 url = endpoint + ("/health" if a.op=="status" else "/api/v2/"+route)
 if params:
     url += "?" + urllib.parse.urlencode(params)
+def current_experiments(entries):
+    summaries = {}
+    for entry in entries:
+        if not entry["current"]:
+            continue
+        family = entry["family"]
+        if family not in summaries:
+            item = {k:entry[k] for k in ("experiment","axes","source","as_of","activity")
+                    if entry.get(k) is not None}
+            summaries[family] = dict(item, latest_run=entry["id"], current_runs=0)
+        summaries[family]["current_runs"] += 1
+    return list(summaries.values())
+
+
+def watch_progress():
+    # Conditional requests let an agent watch a long run without repeating unchanged data.
+    last_line = None
+    while True:
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=30) as response:
+                data = json.load(response)
+                headers["If-None-Match"] = response.headers.get("ETag") or '"' + data["revision"] + '"'
+            if a.json:
+                print(json.dumps(data, ensure_ascii=False, separators=(",",":")), flush=True)
+            else:
+                states = "  ".join(f"{k}={v}" for k,v in data["states"].items() if v)
+                line = f'#{data["id"]} {data["experiment"]}  {data["completed"]}/{data["applicable"]}  {states}'
+                for stage in data.get("active", []):
+                    if stage.get("current") is None:
+                        continue
+                    total = f'/{stage["total"]}' if stage.get("total") is not None else ""
+                    line += f'  {stage["stage"]}#{stage["job"]} {stage["current"]}{total} {stage["unit"]}'
+                line = line.rstrip()
+                if line != last_line:
+                    print(line, flush=True)
+                    last_line = line
+            if data["completed"] == data["applicable"] and not a.follow:
+                return
+        except urllib.error.HTTPError as exc:
+            if exc.code != 304:
+                raise
+            exc.close()
+        time.sleep(a.interval)
+
+
 try:
+    if a.op == "progress" and a.watch:
+        watch_progress()
+        sys.exit()
     req = urllib.request.Request(url,data=body,headers=headers)
     with urllib.request.urlopen(req,timeout=30) as response:
-        if a.op == "progress":
+        if a.op == "ledger" and a.current:
+            print(json.dumps(current_experiments(json.load(response)), ensure_ascii=False, separators=(',',':')))
+        elif a.op == "progress":
             print(json.dumps(json.load(response),ensure_ascii=False,separators=(',',':')))
         else:
             print(response.read().decode().rstrip())
+except KeyboardInterrupt:
+    sys.exit(130)
 except urllib.error.HTTPError as exc:
     if exc.code==304 and a.op=="progress":
         print('{"unchanged":true}' if a.json else "unchanged")

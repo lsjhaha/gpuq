@@ -73,6 +73,8 @@
   "GPU indices": "GPU 编号",
   "GPU metrics unavailable": "GPU 采样暂不可用",
   "GPU type": "GPU 型号",
+  "GPUQ 排队中的阶段数": "GPUQ 排队中的阶段数",
+  "GPUQ 运行中的阶段数": "GPUQ 运行中的阶段数",
   "Global GPU Admission": "GPU 启动条件",
   "Heartbeat": "心跳",
   "Host": "主机地址",
@@ -283,5 +285,9 @@
   "{0} resumed from {1} at step {2}": "{0} 从 {1} 的 step {2} 续训",
   "{0}d {1}h": "{0} 天 {1} 小时",
   "{0}h {1}m": "{0} 小时 {1} 分",
-  "可选，例如 den-dataset": "可选，例如 den-dataset"
+  "可选，例如 den-dataset": "可选，例如 den-dataset",
+  "排队中（外部）": "排队中（外部）",
+  "未完成": "未完成",
+  "来自最新外部进度快照": "来自最新外部进度快照",
+  "运行中（外部）": "运行中（外部）"
 }

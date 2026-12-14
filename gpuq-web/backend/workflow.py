@@ -499,7 +499,7 @@ def runs():
     return jsonify(data)
 
 
-def ledger_index(project, protocol):
+def ledger_index(project, protocol, *, activity=False):
     """Read only identity fields. Archived snapshots can contain megabytes of provenance."""
     from sqlalchemy import func
     plan = Run.plan
@@ -513,7 +513,23 @@ def ledger_index(project, protocol):
         shape = None if source else (axis_names({"matrix": dims or {}, "progress_view": view or {}}), sorted(dims or {}))
         family = hashlib.sha256(json.dumps([project, protocol, name, source, shape], ensure_ascii=False).encode()).hexdigest()[:32]
         entries.append({"id":key, "experiment":name, "source":source, "as_of":stamp, "family":family})
-    # A delayed report can arrive after its successor. Compare source clocks when both are available.
+        if activity:
+            if source:
+                entries[-1]["planned"] = math.prod(map(len, (dims or {}).values()))
+            else:
+                entries[-1]["axes"] = list(dims or {})
+    mark_current(entries)
+    if activity:
+        counts = activity_counts(entries, "family")
+        for entry in entries:
+            entry.pop("planned", None)
+            if entry["current"]:
+                entry["activity"] = counts[entry["family"]]
+    return entries
+
+
+def mark_current(entries):
+    """Entries arrive newest ID first. A delayed snapshot may have an older source clock."""
     from datetime import datetime
     current = {}
     for entry in entries:
@@ -533,13 +549,13 @@ def ledger_index(project, protocol):
     for entry in entries:
         if entry["source"]:
             entry["current"] = current[entry["family"]][1] == entry["id"]
-    return entries
 
 
 @bp.get("/ledger")
 def ledger():
     require(request.args.get("project"),"project is required")
-    return jsonify(ledger_index(request.args["project"], request.args.get("protocol","default")))
+    return jsonify(ledger_index(request.args["project"], request.args.get("protocol","default"),
+                                activity=request.args.get("activity") == "1"))
 
 
 @bp.get("/runs/<int:key>/progress")
@@ -585,8 +601,67 @@ def audit(key):
     return jsonify(encoded(db.get_or_404(Run,key), False)["evaluation_audit"])
 
 
+def comparison_groups():
+    """Summarize current stages without loading archived metrics or event files."""
+    from sqlalchemy import func
+
+    groups = {}
+    entries = []
+    # One projection for the whole picker, rather than one ledger request per option.
+    fields = func.json_extract(Run.plan, "$.project", "$.protocol", "$.experiment",
+                               "$.snapshot.source", "$.snapshot.as_of", "$.matrix")
+    for key, raw in db.session.query(Run.id, fields).order_by(Run.id.desc()):
+        project, protocol, name, source, stamp, matrix = json.loads(raw)
+        scope = (project, protocol or "default")
+        if scope not in groups:
+            groups[scope] = dict(project=project, protocol=scope[1], count=0,
+                                 tensorboard="/tensorboard/"+group_key(*scope)+"/")
+        groups[scope]["count"] += 1
+        entries.append(dict(id=key, scope=scope, source=source, as_of=stamp,
+                            family=(scope, name, source),
+                            planned=math.prod(map(len, matrix.values())) if source else 0))
+    mark_current(entries)
+    counts = activity_counts(entries, "scope")
+    for scope, group in groups.items():
+        group["activity"] = counts[scope]
+    return list(groups.values())
+
+
+def activity_counts(entries, group_field):
+    """Use the same stage and coverage rules for both comparison and experiment menus."""
+    from collections import Counter, defaultdict
+    from sqlalchemy import func
+
+    totals = defaultdict(Counter)
+    current = {e["id"]: e for e in entries if e["current"]}
+    remaining = {key: e["planned"] for key, e in current.items() if e["source"]}
+    ids = list(current)
+    for start in range(0, len(ids), 500):
+        rows = db.session.query(Stage.run_id, Stage.state, Job.status, func.count(Stage.id)).outerjoin(
+            Job, Stage.job_id == Job.id).filter(Stage.run_id.in_(ids[start:start+500])).group_by(
+            Stage.run_id, Stage.state, Job.status)
+        for key, state, job_status, count in rows:
+            entry = current[key]
+            if key in remaining:
+                remaining[key] -= count
+            counts = totals[entry[group_field]]
+            if state == "snapshot_not_applicable":
+                continue
+            if state in ("running", "queued") and job_status:
+                state = job_status if job_status in ("running", "queued") else "verifying"
+            if state not in ("running", "queued", "snapshot_running", "snapshot_queued", "completed"):
+                state = "unfinished"
+            counts[state] += count
+    for key, missing in remaining.items():
+        if missing > 0:
+            totals[current[key][group_field]]["unfinished"] += missing
+    return totals
+
+
 @bp.get("/groups")
 def groups():
+    if request.args.get("activity") == "1":
+        return jsonify(comparison_groups())
     from sqlalchemy import func
     project=Run.plan["project"].as_string()
     protocol=func.coalesce(Run.plan["protocol"].as_string(),"default")

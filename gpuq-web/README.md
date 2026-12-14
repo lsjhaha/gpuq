@@ -18,9 +18,9 @@ Paste this into an agent with terminal access to try the [sandbox deployment](DE
 The sandbox includes three simulated servers and a regression example that trains on the CPU. On Linux or WSL2, install Python 3.10 or 3.11 with venv support. The release archive includes the built web interface.
 
 ```bash
-curl -fLO https://github.com/lsjhaha/gpuq/releases/download/v0.3.1/gpuq-web-v0.3.1.tar.gz
-tar -xzf gpuq-web-v0.3.1.tar.gz
-cd gpuq-web-v0.3.1
+curl -fLO https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/gpuq-web-v0.4.0.tar.gz
+tar -xzf gpuq-web-v0.4.0.tar.gz
+cd gpuq-web-v0.4.0
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r backend/requirements.txt
@@ -133,6 +133,15 @@ Open the migration page. This form is set up to copy the `vision` environment fr
 ![Conda migration form with source and target hosts, the vision environment and a torch import check](docs/images/conda-en.png)
 
 ## CLI and agents
+
+List the latest activity for a project and protocol. GPUQ runs show matrix axes and batch counts. Imported reports show the source and its latest publication time. Replace 42 with the run ID from your submission to print a line whenever progress changes.
+
+```bash
+./scripts/gpuq-web ledger --project "Vision Lab" --protocol transfer-v1 --current
+./scripts/gpuq-web progress 42 --watch
+```
+
+The watcher checks every five seconds and exits on completion. Ctrl+C stops the watcher and leaves the jobs running. Use `--follow` for successive publications of an external report, or add `--json` for one JSON object per update.
 
 `./scripts/gpuq-web quickstart` describes the running instance. Agents can also read `/.well-known/gpuq.json`. Run `./scripts/install-agent` to install the CLI link and experiment skill for your user, then add `~/.local/bin` to `PATH`. For repeated checks, pass the last revision to `gpuq-web progress RUN_ID --since REV`. [Experiment skill](skills/gpuq-experiments/SKILL.md)
 
