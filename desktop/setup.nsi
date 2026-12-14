@@ -4,12 +4,12 @@ RequestExecutionLevel user
 !include "x64.nsh"
 SetCompressor /SOLID lzma
 Name "GPUQ Desktop"
-OutFile "${BUILD}/GPUQ-Desktop-0.4.0-x64.exe"
+OutFile "${BUILD}/GPUQ-Desktop-0.4.1-x64.exe"
 InstallDir "$LOCALAPPDATA\Programs\GPUQ"
-VIProductVersion "0.4.0.0"
+VIProductVersion "0.4.1.0"
 VIAddVersionKey "ProductName" "GPUQ Desktop"
 VIAddVersionKey "FileDescription" "GPUQ Desktop Installer"
-VIAddVersionKey "FileVersion" "0.4.0"
+VIAddVersionKey "FileVersion" "0.4.1"
 VIAddVersionKey "LegalCopyright" "GPUQ contributors"
 !define MUI_WELCOMEPAGE_TEXT "GPUQ Desktop includes the web interface, scheduler, TensorBoard and command line.$\r$\n$\r$\nTry the sandbox from the desktop shortcut. Open GPUQ SSH from the Start menu to connect to your lab servers.$\r$\n$\r$\nBefore upgrading, choose Stop GPUQ from the Start menu."
 !insertmacro MUI_PAGE_WELCOME
@@ -46,7 +46,7 @@ Section
   CreateShortcut "$SMPROGRAMS\GPUQ\GPUQ Terminal.lnk" "$SYSDIR\cmd.exe" '/K cd /d "$INSTDIR"'
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\GPUQDesktop" "DisplayName" "GPUQ Desktop"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\GPUQDesktop" "DisplayVersion" "0.4.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\GPUQDesktop" "DisplayVersion" "0.4.1"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\GPUQDesktop" "UninstallString" '"$INSTDIR\Uninstall.exe"'
 SectionEnd
 

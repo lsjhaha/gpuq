@@ -2,12 +2,12 @@
 
 [English](windows.md) · **简体中文** · [GPUQ 首页](../README.zh-CN.md)
 
-[下载 GPUQ Desktop 0.4.0 · Windows x64](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/GPUQ-Desktop-0.4.0-x64.exe)
+[下载 GPUQ Desktop 0.4.1 · Windows x64](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/GPUQ-Desktop-0.4.1-x64.exe)
 
-安装包内置 GPUQ Web 调度器、网页、命令行、Python 和 TensorBoard。双击安装到当前用户目录，在开始菜单找到 **GPUQ** 文件夹。安装包尚未签名，可用 PowerShell 计算 SHA-256，与 [SHA256SUMS](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/SHA256SUMS) 核对。
+安装包内置 GPUQ Web 调度器、网页、命令行、Python 和 TensorBoard。双击安装到当前用户目录，在开始菜单找到 **GPUQ** 文件夹。安装包尚未签名，可用 PowerShell 计算 SHA-256，与 [SHA256SUMS](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/SHA256SUMS) 核对。
 
 ```powershell
-Get-FileHash .\GPUQ-Desktop-0.4.0-x64.exe -Algorithm SHA256
+Get-FileHash .\GPUQ-Desktop-0.4.1-x64.exe -Algorithm SHA256
 ```
 
 ## 先看示例

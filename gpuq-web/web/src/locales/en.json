@@ -167,7 +167,7 @@
   "提交实验计划": "Submit experiment plan",
   "提交方 / 作业": "Submitted by / job",
   "提交方 ·": "Submitted by ·",
-  "搜索名称、命令或描述": "Search names, commands or descriptions",
+  "搜索名称、命令或描述": "Search jobs or commands",
   "操作": "Actions",
   "收起": "Collapse",
   "收起运行列表": "Hide run list",
@@ -308,5 +308,18 @@
   "项观测": "observations",
   "预演": "Preview",
   "高级选项 (留空=使用全局配置)": "Advanced options (defaults from Settings)",
-  "，查看卡位详情": ", view GPU details"
+  "，查看卡位详情": ", view GPU details",
+  "主机": "Host",
+  "{0} auto": "Auto · {0} GPUs",
+  "指定主机": "Pinned",
+  "设备与活动": "Device activity",
+  "队列与优先级": "Priority",
+  "用时与开始时间": "Started",
+  "刷新失败，将自动重试": "Refresh failed. Retrying automatically.",
+  "全部活动作业与最近 50 条历史": "All active jobs and 50 recent records",
+  "仅 CPU": "CPU only",
+  "自动选机": "Auto",
+  "暂无采样": "No sample yet",
+  "暂无作业": "No jobs",
+  "整卡利用率，多卡取最高值，共卡时包含其他进程": "Highest utilization across assigned GPUs, including other processes on shared cards"
 }

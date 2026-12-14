@@ -2,7 +2,7 @@
 
 **A GPU queue and experiment tracker for research labs running on shared Linux servers.**
 
-**English** · [简体中文](README.zh-CN.md) · [Download GPUQ Web](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/gpuq-web-v0.4.0.tar.gz) · [Setup guide](gpuq-web/README.md) · [Windows installer](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/GPUQ-Desktop-0.4.0-x64.exe) · [Standalone CLI](queue_runner/README.md)
+**English** · [简体中文](README.zh-CN.md) · [Download GPUQ Web](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/gpuq-web-v0.4.1.tar.gz) · [Setup guide](gpuq-web/README.md) · [Windows installer](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/GPUQ-Desktop-0.4.1-x64.exe) · [Standalone CLI](queue_runner/README.md)
 
 You left 24 runs overnight. By morning, all four methods have finished on three datasets. Two jobs are still queued. One ran out of memory. Which runs need your attention before you can finish the table?
 
@@ -21,7 +21,15 @@ Paste this into Codex, Claude Code or another agent with terminal access on Linu
 
 > Deploy https://github.com/lsjhaha/gpuq locally using gpuq-web/DEPLOY.md, verify the sandbox shows 18 of 24 runs complete, and give me the dashboard URL.
 
-The sandbox includes three simulated servers and a CPU training example. The matrix above is a sample report you can import without launching GPU jobs. [Install manually](gpuq-web/README.md#local-setup) · [Connect your servers](gpuq-web/README.md#connect-your-servers)
+The sandbox includes three simulated servers, a CPU training example and an importable sample report matching the table above. [Install manually](gpuq-web/README.md#local-setup) · [Connect your servers](gpuq-web/README.md#connect-your-servers)
+
+## Give your agent the experiment plan
+
+> Run the four fine-tuning methods on all six datasets. Use only atlas-01 and cedar-02. Show me the plan before you submit, then track the sweep in GPUQ.
+
+The [GPUQ skill](gpuq-web/skills/gpuq-experiments/SKILL.md) shows a new agent how to keep your configuration names, build the dataset × method grid, log to TensorBoard and pass the right checkpoint to evaluation.
+
+Agents that read [AGENTS.md](AGENTS.md) can find the skill directly in this checkout. To make it available in other projects, run `./scripts/install-agent` from the **GPUQ Web** directory. The installer links the CLI and skill under your user account. Other clients can read `gpuq-web guide` or discover the running instance at `/.well-known/gpuq.json`. [Agent setup](gpuq-web/README.md#cli-and-agents)
 
 ## One queue across the lab
 
@@ -34,6 +42,14 @@ On GPU 0 of `atlas-01`, the green process links to a GPUQ job. The gray process 
 **Why is an eight-GPU run still waiting?** This job allows only `atlas-01`, which has three free cards. Queue diagnostics show the constraint and the available capacity on each eligible host.
 
 ![Queue diagnostics for train-8gpu with three available GPUs on its only allowed host](gpuq-web/docs/images/queue-en.png)
+
+## Move a Conda environment to a free server
+
+`cedar-02` has room for the next run, but the working `vision` environment lives on `atlas-01`. Open **Conda**, choose the two servers and enter `torch` as an import check. GPUQ packs the environment, transfers the archive through a shared directory, verifies the checksum and imports PyTorch on the destination.
+
+![Moving the vision environment from atlas-01 to cedar-02 with a torch import check](gpuq-web/docs/images/conda-en.png)
+
+For a sweep, set `conda_source_server` to identify the exact environment and `conda_policy` to `auto_migrate`. GPUQ checks the environment fingerprint before reusing an installation on another host. [Shared storage, CLI and manifest settings](gpuq-web/README.md#conda-environments)
 
 ## From a sweep to a paper table
 
@@ -53,13 +69,15 @@ Use datasets and methods as the two axes of a matrix. Add seeds as a third dimen
 
 [Submit your first sweep](gpuq-web/README.md#experiment-manifests) · [Run a missing evaluation](gpuq-web/README.md#evaluation-audit)
 
-## Compare checkpoints in TensorBoard
+## TensorBoard inside the experiment page
 
-The sandbox trains the same regression model at three learning rates. The left chart tracks training loss. The right chart shows held-out RMSE at 13 saved checkpoints. Both use training step on the horizontal axis, so you can compare the same point in training.
+Select a project and an experiment, then open **TensorBoard**. The comparison stays in view while you switch between the progress matrix and the native TensorBoard charts. Compact toolbars leave room for the run list and two pinned charts. **Expand view** gives the charts the whole window.
 
-![TensorBoard showing three learning rates with consistent colors for training loss and evaluation RMSE](gpuq-web/docs/images/curves-en.png)
+![GPUQ experiment page with the project selector, run list and pinned TensorBoard charts for training loss and evaluation RMSE](gpuq-web/docs/images/curves-en.png)
 
-Use your framework's standard TensorBoard writer with `TENSORBOARD_LOG_DIR`. GPUQ opens TensorBoard inside the experiment page. [Reproduce these curves](gpuq-web/README.md#tensorboard)
+The left chart shows training loss. The right shows held-out RMSE at 13 checkpoints. Each color follows one learning rate across both charts. At step 59, the pink run (`lr=0.14`) has the lowest RMSE, **0.0082**.
+
+Use your framework’s TensorBoard writer with `TENSORBOARD_LOG_DIR`. GPUQ reads standard event files and serves TensorBoard in the same tab. [Reproduce this comparison](gpuq-web/README.md#tensorboard)
 
 ## Work from the terminal
 
@@ -71,19 +89,10 @@ The web interface, CLI and coding agents use the same experiment records. From t
 ./scripts/gpuq-web run experiment.json --key demo/learning-rate/v1
 ```
 
-Use `./scripts/gpuq-web guide` for project naming, checkpoint inputs and TensorBoard conventions. [CLI and agent setup](gpuq-web/README.md#cli-and-agents)
-
-<details>
-<summary><strong>Moving a run to a server that lacks its Conda environment?</strong></summary>
-
-Choose the source environment and destination host, then list modules to import after the transfer. GPUQ checks the archive and verifies the restored environment on the target. [Conda setup](gpuq-web/README.md#conda-environments)
-
-![Conda migration across two servers with a torch import check](gpuq-web/docs/images/conda-en.png)
-
-</details>
+Run `./scripts/gpuq-web progress 42 --watch` to follow changes. Replace 42 with the ID on your receipt. [CLI and agent setup](gpuq-web/README.md#cli-and-agents)
 
 ## Downloads and license
 
-- **[GPUQ Web for Linux and WSL2](https://github.com/lsjhaha/gpuq/releases/tag/v0.4.0)** includes the prebuilt interface. It starts in English. Choose **简体中文** below the theme controls to switch languages. [MIT license](gpuq-web/LICENSE)
-- **[GPUQ Desktop for Windows x64](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/GPUQ-Desktop-0.4.0-x64.exe)** bundles the same dashboard, scheduler, TensorBoard and CLI. Open the desktop shortcut for the sandbox or **GPUQ SSH** in the Start menu for lab servers. [Install and upgrade](docs/windows.md)
-- **[Standalone gpuq for Linux](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/gpuq)** keeps a queue on one machine. Log in over SSH to preview commands, watch jobs and find out why a job is waiting. [Single-server guide](queue_runner/README.md)
+- **[GPUQ Web for Linux and WSL2](https://github.com/lsjhaha/gpuq/releases/tag/v0.4.1)** includes the prebuilt interface. It starts in English. Choose **简体中文** below the theme controls to switch languages. [MIT license](gpuq-web/LICENSE)
+- **[GPUQ Desktop for Windows x64](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/GPUQ-Desktop-0.4.1-x64.exe)** bundles the same dashboard, scheduler, TensorBoard and CLI. Open the desktop shortcut for the sandbox or **GPUQ SSH** in the Start menu for lab servers. [Install and upgrade](docs/windows.md)
+- **[Standalone gpuq for Linux](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/gpuq)** keeps a queue on one machine. Log in over SSH to preview commands, watch jobs and find out why a job is waiting. [Single-server guide](queue_runner/README.md)

@@ -56,7 +56,7 @@ for op in ("guide","capabilities","example","groups","status","runs","ledger","p
         cmd.add_argument("--local", action="store_true", help="read the bundled experiment skill offline")
 
 if args == ["--version"]:
-    print("gpuq-web 0.4.0")
+    print("gpuq-web 0.4.1")
     sys.exit()
 if not args or args[0] in ("--help","-h","help"):
     parser.print_help()

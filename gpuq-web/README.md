@@ -18,9 +18,9 @@ Paste this into an agent with terminal access to try the [sandbox deployment](DE
 The sandbox includes three simulated servers and a regression example that trains on the CPU. On Linux or WSL2, install Python 3.10 or 3.11 with venv support. The release archive includes the built web interface.
 
 ```bash
-curl -fLO https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/gpuq-web-v0.4.0.tar.gz
-tar -xzf gpuq-web-v0.4.0.tar.gz
-cd gpuq-web-v0.4.0
+curl -fLO https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/gpuq-web-v0.4.1.tar.gz
+tar -xzf gpuq-web-v0.4.1.tar.gz
+cd gpuq-web-v0.4.1
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r backend/requirements.txt
@@ -44,6 +44,8 @@ Open port 5183 and use the same port for the CLI commands below.
 Expand **Queue diagnostics** in **Job queue**. Here `train-8gpu` is restricted to `atlas-01`. It asks for eight cards on one machine and three are available. A job can allow several hosts. GPUQ checks GPU type, count and availability on each. You can also read the reason from the terminal with `./scripts/gpuq-web queue`.
 
 ![Queue diagnostics with eligible host, available cards and the reason the job is waiting](docs/images/queue-en.png)
+
+The queue refreshes every ten seconds while the tab is visible. It includes every matching active job and the latest 50 historical records. CPU jobs show **CPU only**. The percentage is the highest utilization across the assigned cards, including other processes sharing those cards. **No sample yet** is distinct from a measured `0%`.
 
 ## Experiment manifests
 
@@ -100,7 +102,7 @@ Select **Vision Lab / regression-v1** in **Experiments** and open **TensorBoard*
 
 ![Native TensorBoard comparing training loss and evaluation RMSE over training steps for the demo learning rates](docs/images/curves-en.png)
 
-Select **Expand view** and pin the `train/loss` and `eval/RMSE` cards to put them side by side on a wide screen. For the comparison shown here, filter runs with `^lr=`, set smoothing to zero, and choose `^(lr=[0-9.]+)` in the run color menu’s regex editor. This gives each learning rate the same color in both charts. The horizontal axis is the training step. Compare how quickly each curve falls, then hover at step 59 to read the final values.
+The embedded view keeps the experiment selectors and both charts on screen. Pin `train/loss` and `eval/RMSE` to compare them side by side. Choose **Expand view** for more space. For the comparison shown here, filter runs with `^lr=`, set smoothing to zero, and choose `^(lr=[0-9.]+)` in the run color menu’s regex editor. This gives each learning rate the same color in both charts. The horizontal axis is the training step. Compare how quickly each curve falls, then hover at step 59 to read the final values.
 
 At step 59 the raw RMSE is **0.3577** for learning rate 0.04, **0.0735** for 0.08 and **0.0082** for 0.14. The **Value** column shows the unsmoothed metric.
 
@@ -132,6 +134,24 @@ Open the migration page. This form is set up to copy the `vision` environment fr
 
 ![Conda migration form with source and target hosts, the vision environment and a torch import check](docs/images/conda-en.png)
 
+In SSH mode, configure a shared archive directory that both servers can read and write. Run the same transfer from a terminal and replace 17 with the migration ID returned by the first command.
+
+```bash
+./scripts/gpuq-web migrate-conda --source atlas-01 --target cedar-02 --env vision --verify-imports torch
+./scripts/gpuq-web migration 17
+```
+
+For on-demand migration, add these fields to the top level of your experiment manifest. The default `existing` policy uses an environment already present on the host. With `auto_migrate`, GPUQ can prepare and verify it before launch. Make the project code and dataset available on the target separately.
+
+```json
+{
+  "environment": "vision",
+  "conda_source_server": "atlas-01",
+  "conda_policy": "auto_migrate",
+  "verify_imports": "torch"
+}
+```
+
 ## CLI and agents
 
 List the latest activity for a project and protocol. GPUQ runs show matrix axes and batch counts. Imported reports show the source and its latest publication time. Replace 42 with the run ID from your submission to print a line whenever progress changes.
@@ -143,7 +163,11 @@ List the latest activity for a project and protocol. GPUQ runs show matrix axes 
 
 The watcher checks every five seconds and exits on completion. Ctrl+C stops the watcher and leaves the jobs running. Use `--follow` for successive publications of an external report, or add `--json` for one JSON object per update.
 
-`./scripts/gpuq-web quickstart` describes the running instance. Agents can also read `/.well-known/gpuq.json`. Run `./scripts/install-agent` to install the CLI link and experiment skill for your user, then add `~/.local/bin` to `PATH`. For repeated checks, pass the last revision to `gpuq-web progress RUN_ID --since REV`. [Experiment skill](skills/gpuq-experiments/SKILL.md)
+The [experiment skill](skills/gpuq-experiments/SKILL.md) walks a new agent through naming, matrix axes, TensorBoard writers, checkpoint dependencies and submission receipts. Clients that read [AGENTS.md](AGENTS.md) can find it in this directory.
+
+On Linux or WSL2, run `./scripts/install-agent` once. It links the CLI to `~/.local/bin/gpuq-web` and the skill to both `~/.codex/skills/gpuq-experiments` and `~/.agents/skills/gpuq-experiments`. A custom `CODEX_HOME` overrides the first skill location. Keep the GPUQ directory in place and add `~/.local/bin` to `PATH`.
+
+Other clients can discover the service at `/.well-known/gpuq.json`. Check the instance mode with `gpuq-web capabilities`, read the live instructions with `gpuq-web quickstart` or open the bundled guide with `gpuq-web guide --local`. For repeated checks, pass the previous revision to `gpuq-web progress RUN_ID --since REV` for a short response when nothing has changed.
 
 ## Tests and license
 
