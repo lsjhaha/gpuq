@@ -10,12 +10,17 @@
 
 ## 本地安装
 
+把下面这句话发给能操作终端的 agent，即可按[部署步骤](DEPLOY.md)试用沙箱。
+
+> 请按 https://github.com/lsjhaha/gpuq 仓库里的 gpuq-web/DEPLOY.md 在本机部署 GPUQ Web 沙箱，确认示例矩阵显示已完成 18/24 后，把访问地址发给我。
+
+
 沙箱自带三台模拟服务器和一个在 CPU 上训练的回归示例。准备 Linux 或 WSL2，以及支持 venv 的 Python 3.10 或 3.11。发布包已编译好网页。
 
 ```bash
-curl -fLO https://github.com/lsjhaha/gpuq/releases/download/v0.3.0/gpuq-web-v0.3.0.tar.gz
-tar -xzf gpuq-web-v0.3.0.tar.gz
-cd gpuq-web-v0.3.0
+curl -fLO https://github.com/lsjhaha/gpuq/releases/download/v0.3.1/gpuq-web-v0.3.1.tar.gz
+tar -xzf gpuq-web-v0.3.1.tar.gz
+cd gpuq-web-v0.3.1
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r backend/requirements.txt
@@ -24,7 +29,7 @@ python -m pip install -r backend/requirements.txt
 
 从 Git 源码运行时，先进入仓库的 `gpuq-web/` 目录。按上面的命令准备 Python 环境，另用 Node.js 20 和 npm 执行 `(cd web && npm ci && npm run build)`，然后启动。
 
-打开 [localhost:5182](http://127.0.0.1:5182)。首次访问时，界面会根据浏览器语言选择中文或英文。主题按钮旁的语言菜单也控制内嵌 TensorBoard 的语言，下次打开仍沿用这次的选择。
+打开 [localhost:5182](http://127.0.0.1:5182)。首次打开默认显示英文。在左侧栏日夜模式下方，点 **English**，选 **简体中文**。内嵌的 TensorBoard 也会切换语言，浏览器会记住你的选择。
 
 样例数据在沙箱首次启动时生成。已经用过旧版沙箱的话，可另开一个带新版样例的实例。
 
@@ -63,6 +68,18 @@ export GPUQ_WEB_API_URL=http://127.0.0.1:5182
 
 ![学习率实验的两个 seed，各自对应训练和评测；选中的评测格子展示 checkpoint 来源](docs/images/matrix-zh.png)
 
+### 六个数据集的对照实验
+
+在沙箱中导入[模拟报告](docs/examples/transfer.json)，查看 24 组实验的进度。导入报告不会启动训练。
+
+```bash
+./scripts/gpuq-web import docs/examples/transfer.json --key demo/transfer/v1
+```
+
+在比较范围选择 **Vision Lab / transfer-v1**，点开 Food-101 行的失败格子可见报错。接入自己的调度器时，保持来源名称不变，每次导入更新数据时间和各格子状态，每个新版本使用新的提交 key。
+
+![六个数据集与四种方法的对照实验，已完成 18 组](docs/images/transfer-zh.png)
+
 ## 评测对账
 
 想先训练、过几天再补评测，可以在提交前把 `stages.evaluate.when` 改成 `manual`，换一个 key 提交。训练产物就绪后，到 **评测对账** 点 **补此评测**。也可以用 CLI 操作，将下面的运行编号和阶段编号换成提交回执、对账结果里的值。
@@ -90,6 +107,9 @@ export GPUQ_WEB_API_URL=http://127.0.0.1:5182
 接入自己的项目时，训练和评测都用标准 TensorBoard writer，日志写到 `TENSORBOARD_LOG_DIR`，阶段结束时关闭 writer。清单里沿用工程自己的设置名、指标 tag 和 checkpoint 路径。
 
 ## 接入自己的服务器
+
+> 请按 GPUQ Web 的 SSH 接入指南单独部署一个实例，只接入我指定的服务器，测试连接并列出可用 GPU，先不要提交作业。
+
 
 GPUQ Web 供单人使用，监听本机回环地址。API 以当前用户的 SSH 身份操作服务器，没有独立的网页登录。远程访问可以通过 SSH 端口转发。
 

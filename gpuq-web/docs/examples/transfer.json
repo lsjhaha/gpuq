@@ -1,0 +1,57 @@
+{
+  "project": "Vision Lab",
+  "protocol": "transfer-v1",
+  "experiment": "Transfer learning",
+  "snapshot": {
+    "source": "examples/transfer",
+    "as_of": "2026-06-12T09:30:00Z"
+  },
+  "matrix": {
+    "Dataset": [
+      "CIFAR-100",
+      "Flowers102",
+      "EuroSAT",
+      "Oxford Pets",
+      "Food-101",
+      "SUN397"
+    ],
+    "Method": [
+      "Linear probe",
+      "LoRA",
+      "Adapter",
+      "Full fine-tune"
+    ]
+  },
+  "progress": {
+    "tag": "train/epoch",
+    "read": "value",
+    "unit": "epochs",
+    "total": 30
+  },
+  "cells": [
+    {"at": ["CIFAR-100", "Linear probe"], "state": "completed", "metrics": {"train/epoch": 30}},
+    {"at": ["CIFAR-100", "LoRA"], "state": "completed", "metrics": {"train/epoch": 30}},
+    {"at": ["CIFAR-100", "Adapter"], "state": "completed", "metrics": {"train/epoch": 30}},
+    {"at": ["CIFAR-100", "Full fine-tune"], "state": "completed", "metrics": {"train/epoch": 30}},
+    {"at": ["Flowers102", "Linear probe"], "state": "completed", "metrics": {"train/epoch": 30}},
+    {"at": ["Flowers102", "LoRA"], "state": "completed", "metrics": {"train/epoch": 30}},
+    {"at": ["Flowers102", "Adapter"], "state": "completed", "metrics": {"train/epoch": 30}},
+    {"at": ["Flowers102", "Full fine-tune"], "state": "completed", "metrics": {"train/epoch": 30}},
+    {"at": ["EuroSAT", "Linear probe"], "state": "completed", "metrics": {"train/epoch": 30}},
+    {"at": ["EuroSAT", "LoRA"], "state": "completed", "metrics": {"train/epoch": 30}},
+    {"at": ["EuroSAT", "Adapter"], "state": "completed", "metrics": {"train/epoch": 30}},
+    {"at": ["EuroSAT", "Full fine-tune"], "state": "completed", "metrics": {"train/epoch": 30}},
+    {"at": ["Oxford Pets", "Linear probe"], "state": "completed", "metrics": {"train/epoch": 30}},
+    {"at": ["Oxford Pets", "LoRA"], "state": "completed", "metrics": {"train/epoch": 30}},
+    {"at": ["Oxford Pets", "Adapter"], "state": "completed", "metrics": {"train/epoch": 30}},
+    {"at": ["Oxford Pets", "Full fine-tune"], "state": "running", "metrics": {"train/epoch": 23}},
+    {"at": ["Food-101", "Linear probe"], "state": "completed", "metrics": {"train/epoch": 30}},
+    {"at": ["Food-101", "LoRA"], "state": "completed", "metrics": {"train/epoch": 30}},
+    {"at": ["Food-101", "Adapter"], "state": "running", "metrics": {"train/epoch": 17}},
+    {"at": ["Food-101", "Full fine-tune"], "state": "failed", "message": "CUDA out of memory"},
+    {"at": ["SUN397", "Linear probe"], "state": "completed", "metrics": {"train/epoch": 30}},
+    {"at": ["SUN397", "LoRA"], "state": "running", "metrics": {"train/epoch": 8}},
+    {"at": ["SUN397", "Adapter"], "state": "queued"},
+    {"at": ["SUN397", "Full fine-tune"], "state": "queued"}
+  ]
+}

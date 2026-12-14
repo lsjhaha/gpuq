@@ -11,7 +11,7 @@ function initialLanguage(): Language {
     const saved = localStorage.getItem(storageKey) ?? localStorage.getItem('gpuq.v2.board-language')
     if (saved === 'en' || saved === 'zh') return saved
   } catch { /* Storage can be disabled. */ }
-  return navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en'
+  return 'en'
 }
 
 export const language = ref<Language>(initialLanguage())
