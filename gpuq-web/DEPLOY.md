@@ -26,13 +26,13 @@ cd "$root"
 ## 2. Verify the release and install its Python dependencies
 
 ```bash
-release=https://github.com/lsjhaha/gpuq/releases/download/v0.3.1
-archive=gpuq-web-v0.3.1.tar.gz
+release=https://github.com/lsjhaha/gpuq/releases/download/v0.4.0
+archive=gpuq-web-v0.4.0.tar.gz
 curl -fsSLO "$release/$archive"
 curl -fsSLO "$release/SHA256SUMS"
 awk -v name="$archive" '$2 == name {print $1 "  " name}' SHA256SUMS | sha256sum -c -
 tar -xzf "$archive"
-cd gpuq-web-v0.3.1
+cd gpuq-web-v0.4.0
 if "$py" -c 'import ensurepip' 2>/dev/null; then
   "$py" -m venv .venv
   .venv/bin/python -m pip install -r backend/requirements.txt

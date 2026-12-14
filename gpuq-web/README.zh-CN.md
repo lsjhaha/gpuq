@@ -18,9 +18,9 @@
 沙箱自带三台模拟服务器和一个在 CPU 上训练的回归示例。准备 Linux 或 WSL2，以及支持 venv 的 Python 3.10 或 3.11。发布包已编译好网页。
 
 ```bash
-curl -fLO https://github.com/lsjhaha/gpuq/releases/download/v0.3.1/gpuq-web-v0.3.1.tar.gz
-tar -xzf gpuq-web-v0.3.1.tar.gz
-cd gpuq-web-v0.3.1
+curl -fLO https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/gpuq-web-v0.4.0.tar.gz
+tar -xzf gpuq-web-v0.4.0.tar.gz
+cd gpuq-web-v0.4.0
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r backend/requirements.txt
@@ -133,6 +133,15 @@ GPUQ Web 供单人使用，监听本机回环地址。API 以当前用户的 SSH
 ![Conda 迁移表单已选定源端、目标端、环境 vision 和验证模块 torch](docs/images/conda-zh.png)
 
 ## CLI 与 agent
+
+用项目名和评测协议查看各组实验的最新状态。GPUQ 调度的实验会显示矩阵维度和批次数，导入的报告会显示来源和最近一次发布时间。把第二行的 42 换成提交回执里的编号，终端只在进度变化时输出一行。
+
+```bash
+./scripts/gpuq-web ledger --project "Vision Lab" --protocol transfer-v1 --current
+./scripts/gpuq-web progress 42 --watch
+```
+
+默认每 5 秒检查一次，全部完成后退出。按 Ctrl+C 停止查看，任务继续运行。外部报告持续发布时，可加 `--follow` 跟随新版本。加 `--json` 后每次更新输出一行 JSON。
 
 `./scripts/gpuq-web quickstart` 可以读取当前实例的用法。Agent 也可以通过 `/.well-known/gpuq.json` 找到入口。运行 `./scripts/install-agent` 安装当前用户的 CLI 链接和实验 skill，再将 `~/.local/bin` 加入 `PATH`。频繁查询同一实验时，把上一次返回的版本号传给 `gpuq-web progress RUN_ID --since REV`。[实验编写规范](skills/gpuq-experiments/SKILL.md)
 

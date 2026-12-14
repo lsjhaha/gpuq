@@ -1,193 +1,58 @@
-# GPU Server Control for Windows
+# GPUQ Desktop for Windows
 
 **English** · [简体中文](windows.zh-CN.md) · [GPUQ home](../README.md)
 
-GPU Server Control has three tabs. **GPU Monitor** shows utilization and memory on each host. **Conda Migration** packs and restores environments through shared storage. **Queue Runner** installs the bundled runner, submits jobs and displays their logs.
+[Download GPUQ Desktop 0.4.0 for Windows x64](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/GPUQ-Desktop-0.4.0-x64.exe)
 
-[GPU Monitor screenshot](../assets/en1.png) · [Conda Migration screenshot](../assets/en2.png) · [Queue Runner screenshot](../assets/en3.png)
-
-## Requirements
-
-For running from source on Windows:
-
-- Python 3.10+
-- Tkinter
-- `paramiko`
-
-Install dependencies:
+The installer includes the GPUQ Web scheduler, dashboard, CLI, Python runtime and TensorBoard. It installs for your Windows account and adds a **GPUQ** folder to the Start menu. The installer is unsigned. Check its SHA-256 against [SHA256SUMS](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/SHA256SUMS).
 
 ```powershell
-pip install -r requirements.txt
+Get-FileHash .\GPUQ-Desktop-0.4.0-x64.exe -Algorithm SHA256
 ```
 
-For remote Linux servers:
+## Start with the sandbox
 
-- `bash`
-- `tar`
-- `base64`
-- NVIDIA driver and `nvidia-smi`
-- a working conda/miniconda installation for migration
-- `screen` if you use Queue Runner daemon jobs
+Open **GPUQ** on your desktop. Edge opens the dashboard in its own window. If Edge is unavailable, GPUQ opens your default browser. The dashboard starts in English. Use the language menu under the theme buttons to switch to Chinese.
 
-## Quick Start
+![GPUQ fleet overview](../gpuq-web/docs/images/fleet-en.png)
 
-Create your server config:
+The sandbox at [127.0.0.1:5182](http://127.0.0.1:5182) simulates three servers. Open **GPUQ Terminal** from the Start menu and run these commands in that window.
+
+```bat
+gpuq free
+gpuq import docs\examples\transfer.json --key demo/transfer/v1
+gpuq ledger --project "Vision Lab" --protocol transfer-v1 --current
+```
+
+Open **Experiments** and choose **Vision Lab / transfer-v1** to see the report. The menus show activity for each comparison and experiment. The stage counts come from GPUQ. Imported activity is marked as external.
+
+![Example experiment progress](../gpuq-web/docs/images/transfer-en.png)
+
+## Connect your lab servers
+
+1. Open **Edit allowed hosts** in the Start menu. List each permitted SSH endpoint on its own line, including jump hosts. For example, enter `gpu-a.example.org:22`. Keep passwords and keys out of the file.
+2. Verify each server's host key and add it to your Windows account's `%USERPROFILE%\.ssh\known_hosts`. Prefer SSH keys. The service stores passwords entered in the UI reversibly in its local database.
+3. Open **GPUQ SSH**. At [127.0.0.1:5184](http://127.0.0.1:5184), open **Servers**, add a host and test it. Remote GPU jobs need Linux, Bash, GNU screen and `nvidia-smi`. Use Linux paths for project workspaces.
+4. In **GPUQ Terminal**, use `gpuq --api-url http://127.0.0.1:5184 free` to inspect the real servers. The default terminal target is the sandbox. For a different GPUQ service, pass its URL or use an SSH tunnel to its loopback port.
+
+The sandbox and SSH scheduler use separate databases. Closing a dashboard window leaves the scheduler running. **Stop GPUQ** stops both local services. Stop and reopen the SSH service to reload the allowlist. When your PC sleeps or shuts down, new jobs wait until the scheduler is running again. For continuous scheduling, run [GPUQ Web](../gpuq-web/README.md) on an always-on Linux host and connect to that instance.
+
+## Upgrade and data
+
+Stop GPUQ before installing an update or uninstalling. The installation lives in `%LOCALAPPDATA%\Programs\GPUQ`. State and logs remain under `%LOCALAPPDATA%\GPUQ\sandbox` and `%LOCALAPPDATA%\GPUQ\ssh`. Check `desktop.log` if a service fails to start.
+
+The older Windows client and its local queues are separate. Existing `servers.json`, credentials and standalone jobs are not imported automatically. Let the original queue finish or stop it before resubmitting work. The [v0.3.1 archive](https://github.com/lsjhaha/gpuq/tree/v0.3.1) preserves the previous code and documentation.
+
+## Build and license
+
+Use Python 3.10+ with pip, Node.js 20 and NSIS 3. From the repository root, build the interface, then run the packaging script in a fresh output directory.
 
 ```powershell
-copy servers.example.json servers.json
-notepad servers.json
+cd gpuq-web/web
+npm ci
+npm run build
+cd ../..
+python desktop/build.py --output build/windows
 ```
 
-Run from source:
-
-```powershell
-python gpu_server_tool.py
-```
-
-Or use the launcher:
-
-```powershell
-run_gpu_server_tool.bat
-```
-
-## Portable Windows Build
-
-Build a standalone executable:
-
-```powershell
-build_exe.bat
-```
-
-Output:
-
-```text
-dist/GPU_Server_Control.exe
-```
-
-Keep `servers.json` next to the executable.
-
-## Server Configuration
-
-`servers.json` is an array of server objects:
-
-```json
-[
-  {
-    "alias": "gpu-01",
-    "hostname": "192.168.1.101",
-    "user": "your_user"
-  },
-  {
-    "alias": "gpu-02",
-    "hostname": "example.host.name",
-    "user": "root",
-    "port": 32761
-  },
-  {
-    "alias": "gpu-03",
-    "hostname": "192.168.1.103",
-    "user": "your_user",
-    "password": "optional_password"
-  }
-]
-```
-
-Fields:
-
-- `alias`: unique display name
-- `hostname`: IP or domain
-- `user`: SSH username
-- `port`: optional, default `22`
-- `password`: optional, blank means key-based login
-
-Default SSH key path:
-
-```text
-%USERPROFILE%\.ssh\id_ed25519
-```
-
-## Conda Migration
-
-The app performs the following flow:
-
-```text
-1. SSH to the source server
-2. Check the source env directory
-3. Ensure conda-pack is available
-4. Pack the env to a shared directory
-5. SSH to the target server
-6. Resolve shared-path differences if needed
-7. Unpack into the target conda envs directory
-8. Run conda-unpack
-```
-
-It supports cases where the same shared storage is mounted under different paths on different servers.
-
-## Queue Runner
-
-The `Queue Runner` tab wraps the bundled `queue_runner/gpuq` scheduler.
-
-Typical workflow:
-
-```text
-1. Select a server
-2. Choose a writable remote gpuq directory
-3. Click Install/Sync
-4. Add jobs from the GUI
-5. Start the daemon
-6. Refresh status or inspect logs
-```
-
-The runner writes its state under the remote `gpuq` directory. A per-user path such as `/home/<user>/.gpuq-runner` works on clusters with read-only shared storage.
-
-## Troubleshooting
-
-### `servers.json format error`
-
-Do not leave a trailing comma after the last item in JSON.
-
-### `Cannot find conda executable`
-
-Enter the Conda installation root, the directory containing `bin/`.
-
-Example:
-
-```text
-/data/user/miniconda3
-```
-
-### `Archive is not visible on target server`
-
-Common causes:
-
-- source and target do not actually share the same storage
-- the mount path differs across servers
-- the target user cannot read the archive
-
-### Queue Runner fails with permission errors
-
-The configured remote `gpuq` directory is not writable by the remote user.
-
-Use a writable path such as:
-
-```text
-/home/<user>/.gpuq-runner
-```
-
-## Development
-
-Syntax check:
-
-```powershell
-python -m py_compile gpu_server_tool.py
-```
-
-Build executable:
-
-```powershell
-build_exe.bat
-```
-
-## License
-
-The new GPUQ Web component is [MIT licensed](../gpuq-web/LICENSE). The original Windows desktop and queue runner have no declared license.
+The build checks the embedded Python archive and the Windows dependency hashes. GPUQ Desktop uses the [GPUQ Web MIT license](../gpuq-web/LICENSE). The installer includes third-party notices and dependency licenses. The previous desktop and standalone queue runner have no declared license.

@@ -110,11 +110,24 @@ def create_app(test_config=None):
     return app, socketio, scheduler
 
 
+def lock_writer(writer):
+    if sys.platform == "win32":
+        import msvcrt
+        writer.seek(0)
+        msvcrt.locking(writer.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def main():
-    import fcntl
     from config import DATA_DIR
-    writer = (DATA_DIR / "scheduler.lock").open("a")
-    fcntl.flock(writer,fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with (DATA_DIR / "scheduler.lock").open("a+b") as writer:
+        lock_writer(writer)
+        run_service()
+
+
+def run_service(desktop=None):
     app, socketio, scheduler = create_app()
     inventory = app.extensions["resource_inventory"]
     conda_manager = app.extensions["conda_manager"]
@@ -124,6 +137,9 @@ def main():
         from sandbox import seed
         with app.app_context():
             seed()
+    if desktop is not None:
+        # Bind before any SSH work, so a port collision cannot launch jobs.
+        desktop.bind(app)
     inventory.start()
     conda_manager.start()
     scheduler.start()
@@ -133,7 +149,10 @@ def main():
     print(f"[gpuq-web] v2 API running on http://{host}:{port}")
 
     try:
-        socketio.run(app, host=host, port=port, debug=False, allow_unsafe_werkzeug=True)
+        if desktop is None:
+            socketio.run(app, host=host, port=port, debug=False, allow_unsafe_werkzeug=True)
+        else:
+            desktop.serve()
     finally:
         scheduler.stop()
         conda_manager.stop()

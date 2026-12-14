@@ -22,13 +22,41 @@ def run_dir(run):
     return Path(current_app.config["TENSORBOARD_ROOT"]) / key / f"run-{run.id}"
 
 
+def local_name(name):
+    if os.name != "nt":
+        return name
+    name = re.sub(r'[<>:"|?*]', "_", name).rstrip(". ") or "_"
+    return "_" + name if Path(name).is_reserved() else name
+
+
+def mirror_events(target, directory):
+    """Keep a local TensorBoard alias without requiring Windows symlink privileges."""
+    import shutil
+    directory.mkdir(exist_ok=True)
+    sources = {p.name: p for p in target.glob("events.out.tfevents.*") if p.is_file()}
+    for path in directory.glob("events.out.tfevents.*"):
+        if path.name not in sources:
+            path.unlink(missing_ok=True)
+    for name, source in sources.items():
+        dest = directory / name
+        if dest.exists() and dest.samefile(source):
+            continue
+        with TemporaryDirectory(dir=directory.parent) as tmp:
+            pending = Path(tmp) / name
+            try:
+                os.link(source, pending)
+            except OSError:
+                shutil.copy2(source, pending)
+            os.replace(pending, dest)
+
+
 def stage_dir(run, stage):
     label = re.sub(r"[^\w .+-]", "_", run.plan["experiment"])[:48].strip(". ") or "experiment"
     name = stage.name
     if run.plan.get("snapshot"):
         coordinates = " · ".join(str(stage.params[k]) for k in run.plan["matrix"])
         name = re.sub(r"[^\w .+·-]", "_", coordinates)[:52].strip(". ") or name
-    return run_dir(run) / label / f"{stage.variant}-{name}"
+    return run_dir(run) / local_name(label) / f"{stage.variant}-{name}"
 
 
 def legacy_events(destination, result):
@@ -131,13 +159,17 @@ def install(app):
                 base = re.sub(r"[/\\\x00-\x1f]", "／", label).strip(". ") or "experiment"
                 while len(base.encode()) > 225:
                     base = base[:-1]
+                base = local_name(base)
                 alias = base
                 duplicate = 1
-                while alias in names:
+                while os.path.normcase(alias) in names:
                     duplicate += 1
                     alias = f"{base} · #{duplicate}"
-                names[alias] = target
+                names[os.path.normcase(alias)] = target
                 path = view / alias
+                if os.name == "nt":
+                    mirror_events(target, path)
+                    return
                 if path.is_symlink() and path.readlink() == target:
                     return
                 # Concurrent app workers may inspect the same view.
@@ -188,8 +220,15 @@ def install(app):
                         suffix = (" · retry " + str(int(retry[1])-1)) if retry and int(retry[1]) > 1 else ""
                         link(label + suffix, child)
             for path in view.iterdir():
-                if path.is_symlink() and path.name not in names:
+                if os.path.normcase(path.name) in names:
+                    continue
+                if path.is_symlink():
                     path.unlink(missing_ok=True)
+                elif os.name == "nt" and path.is_dir():
+                    for event in path.glob("events.out.tfevents.*"):
+                        event.unlink(missing_ok=True)
+                    if not any(path.iterdir()):
+                        path.rmdir()
             return names
 
         return Board(view, "/tensorboard/" + scope, refresh)

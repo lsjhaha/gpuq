@@ -45,6 +45,66 @@ class WorkflowIntegration(unittest.TestCase):
         data["snapshot"]["receipts"]=[{"at":["A","three"],"job_name":"mismatched","job_id":1}]
         self.assertEqual(self.client.post("/api/v2/import",json=data,headers=self.headers).status_code,422)
 
+    def test_comparison_activity_uses_current_report_and_requires_all_cells(self):
+        def publish(day, states):
+            data = dict(project="test", protocol="scope", experiment="grid",
+                        snapshot={"source":"report","as_of":f"2026-02-{day:02d}T00:00:00Z"},
+                        matrix={"row":["a","b"]},
+                        cells=[{"at":[key],"state":state} for key,state in zip("ab", states)])
+            response = self.client.post("/api/v2/import", json=data, headers={"Idempotency-Key":str(day)})
+            self.assertEqual(response.status_code, 200)
+
+        def activity():
+            scope = next(g["activity"] for g in self.client.get("/api/v2/groups?activity=1").json
+                         if g["project"] == "test")
+            index = self.client.get("/api/v2/ledger?project=test&protocol=scope&activity=1").json
+            self.assertEqual([r["activity"] for r in index if "activity" in r], [scope])
+            return scope
+
+        publish(2, ["running","queued"])
+        self.assertEqual(activity(), {"snapshot_running":1,"snapshot_queued":1})
+        publish(3, ["completed"])
+        self.assertEqual(activity(), {"completed":1,"unfinished":1})
+        publish(4, ["completed","not_applicable"])
+        publish(1, ["running","running"])
+        self.assertEqual(activity(), {"completed":1})
+
+    def test_experiment_activity_combines_submissions_and_isolates_families(self):
+        ids = []
+        for seed, name in enumerate(["sweep", "sweep", "other"], 1):
+            plan = dict(self.plan, experiment=name, matrix={"seed":[seed]})
+            run = self.client.post("/api/v2/runs", json=plan, headers={"Idempotency-Key":str(seed)}).json
+            ids.append(run["id"])
+        url = "/api/v2/ledger?project=vision&protocol=toy-v1"
+        self.assertTrue(all("activity" not in row for row in self.client.get(url).json))
+        with self.app.app_context():
+            for key, state in zip(ids, ["running", "queued", "completed"]):
+                Stage.query.filter_by(run_id=key).update({"state":state})
+            db.session.commit()
+            index = self.client.get(url+"&activity=1").json
+            self.assertEqual([r["activity"] for r in index], [
+                {"completed":2}, {"running":2, "queued":2}, {"running":2, "queued":2}])
+            Stage.query.filter_by(run_id=ids[1]).update({"state":"running"})
+            db.session.commit()
+            self.assertEqual(self.client.get(url+"&activity=1").json[1]["activity"], {"running":4})
+
+    def test_comparison_activity_distinguishes_queue_from_manual_and_interrupted(self):
+        self.client.post("/api/v2/runs", json=self.plan, headers=self.headers)
+        def activity():
+            groups = self.client.get("/api/v2/groups?activity=1").json
+            return next(g["activity"] for g in groups if g["project"] == self.plan["project"])
+
+        with self.app.app_context():
+            stages = Stage.query.order_by(Stage.id.desc()).limit(4).all()
+            for stage, state in zip(stages, ["running","queued","manual","pending"]):
+                stage.state = state
+            db.session.commit()
+            self.assertEqual(activity(), {"running":1,"queued":1,"unfinished":2})
+            for stage, state in zip(stages, ["completed","lost","failed","canceled"]):
+                stage.state = state
+            db.session.commit()
+            self.assertEqual(activity(), {"completed":1,"unfinished":3})
+
     def test_audit_keeps_training_folder_and_checkpoint_together(self):
         from ledger_status import evaluation_audit
         lineage={"axis":"setting","task_axis":"task","settings":{"s":{"label":"setting","saved":{"base":[1,2],"other":[2]},

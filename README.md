@@ -2,7 +2,7 @@
 
 **A GPU queue and experiment tracker for research labs running on shared Linux servers.**
 
-**English** · [简体中文](README.zh-CN.md) · [Download GPUQ Web](https://github.com/lsjhaha/gpuq/releases/download/v0.3.1/gpuq-web-v0.3.1.tar.gz) · [Setup guide](gpuq-web/README.md) · [Windows app](docs/windows.md)
+**English** · [简体中文](README.zh-CN.md) · [Download GPUQ Web](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/gpuq-web-v0.4.0.tar.gz) · [Setup guide](gpuq-web/README.md) · [Windows installer](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/GPUQ-Desktop-0.4.0-x64.exe) · [Standalone CLI](queue_runner/README.md)
 
 You left 24 runs overnight. By morning, all four methods have finished on three datasets. Two jobs are still queued. One ran out of memory. Which runs need your attention before you can finish the table?
 
@@ -84,5 +84,6 @@ Choose the source environment and destination host, then list modules to import 
 
 ## Downloads and license
 
-- **[GPUQ Web for Linux and WSL2](https://github.com/lsjhaha/gpuq/releases/tag/v0.3.1)** includes the prebuilt interface. It starts in English. Choose **简体中文** below the theme controls to switch languages. [MIT license](gpuq-web/LICENSE)
-- **[GPU Server Control for Windows](https://github.com/lsjhaha/gpuq/releases/download/v0.3.1/GPU_Server_Control.exe)** is the original desktop client for GPU monitoring, queues and environment migration. [Desktop guide and licensing](docs/windows.md#license)
+- **[GPUQ Web for Linux and WSL2](https://github.com/lsjhaha/gpuq/releases/tag/v0.4.0)** includes the prebuilt interface. It starts in English. Choose **简体中文** below the theme controls to switch languages. [MIT license](gpuq-web/LICENSE)
+- **[GPUQ Desktop for Windows x64](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/GPUQ-Desktop-0.4.0-x64.exe)** bundles the same dashboard, scheduler, TensorBoard and CLI. Open the desktop shortcut for the sandbox or **GPUQ SSH** in the Start menu for lab servers. [Install and upgrade](docs/windows.md)
+- **[Standalone gpuq for Linux](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/gpuq)** keeps a queue on one machine. Log in over SSH to preview commands, watch jobs and find out why a job is waiting. [Single-server guide](queue_runner/README.md)

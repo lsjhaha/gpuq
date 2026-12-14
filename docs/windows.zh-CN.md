@@ -1,193 +1,58 @@
-# GPU Server Control · Windows 桌面版
+# GPUQ Desktop · Windows 桌面版
 
 [English](windows.md) · **简体中文** · [GPUQ 首页](../README.zh-CN.md)
 
-GPU Server Control 桌面版有三个标签页。**GPU 监控**显示各台机器的利用率和显存。**Conda 环境迁移**通过共享目录打包、恢复环境。**任务队列**用来安装队列程序、提交作业和查看日志。
+[下载 GPUQ Desktop 0.4.0 · Windows x64](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/GPUQ-Desktop-0.4.0-x64.exe)
 
-[GPU 监控截图](../assets/cn1.png) · [Conda 迁移截图](../assets/cn2.png) · [队列截图](../assets/cn3.png)
-
-## 运行要求
-
-在 Windows 上运行源码需要：
-
-- Python 3.10+
-- Tkinter
-- `paramiko`
-
-安装依赖：
+安装包内置 GPUQ Web 调度器、网页、命令行、Python 和 TensorBoard。双击安装到当前用户目录，在开始菜单找到 **GPUQ** 文件夹。安装包尚未签名，可用 PowerShell 计算 SHA-256，与 [SHA256SUMS](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/SHA256SUMS) 核对。
 
 ```powershell
-pip install -r requirements.txt
+Get-FileHash .\GPUQ-Desktop-0.4.0-x64.exe -Algorithm SHA256
 ```
 
-远端 Linux 服务器需要：
+## 先看示例
 
-- `bash`
-- `tar`
-- `base64`
-- NVIDIA 驱动和 `nvidia-smi`
-- 可用的 conda/miniconda 安装
-- 如果使用任务队列 daemon，需要 `screen`
+双击桌面 **GPUQ**，Edge 会用独立窗口打开界面。找不到 Edge 时使用默认浏览器。首次打开默认英文，点左侧栏日夜模式下的 **English**，选择 **简体中文**。
 
-## 快速开始
+![集群卡位](../gpuq-web/docs/images/fleet-zh.png)
 
-先创建服务器配置：
+沙箱在 [127.0.0.1:5182](http://127.0.0.1:5182) 模拟三台服务器。从开始菜单打开 **GPUQ Terminal**，在窗口里运行下面三行。
+
+```bat
+gpuq free
+gpuq import docs\examples\transfer.json --key demo/transfer/v1
+gpuq ledger --project "Vision Lab" --protocol transfer-v1 --current
+```
+
+进入「实验与结果」，选择 **Vision Lab / transfer-v1**。展开「比较范围」或「实验」，能看到运行和排队中的阶段数。来自外部报告的状态会标出「外部」。
+
+![实验矩阵](../gpuq-web/docs/images/transfer-zh.png)
+
+## 接入实验室服务器
+
+1. 从开始菜单打开 **Edit allowed hosts**，每行写一个允许连接的 SSH 地址，例如 `gpu-a.example.org:22`。跳板机也要列出。这个文件只填主机和端口。
+2. 核对主机密钥，加入 Windows 用户的 `%USERPROFILE%\.ssh\known_hosts`。建议使用 SSH 密钥，页面中填写的密码会以可还原的形式保存在本机数据库里。
+3. 打开 **GPUQ SSH**，进入 [127.0.0.1:5184](http://127.0.0.1:5184)，在「服务器」中添加主机并测试连接。远端需要 Linux、Bash、GNU screen 和 `nvidia-smi`。工程目录填远端 Linux 路径。
+4. 在 **GPUQ Terminal** 中运行 `gpuq --api-url http://127.0.0.1:5184 free` 查询真实空卡。终端默认连接沙箱。若已有 GPUQ 服务，可以指定其地址，或通过 SSH 隧道访问它的本地端口。
+
+沙箱和 SSH 模式分别保存数据。关闭窗口后调度器继续运行，开始菜单里的 **Stop GPUQ** 可以停止两个本地服务。更新允许连接的主机列表后，停止服务再打开 **GPUQ SSH**。电脑休眠或关机期间，新的作业会等调度器恢复后再启动。需要全天排队时，建议把 [GPUQ Web](../gpuq-web/README.zh-CN.md) 部署到常开的 Linux 主机上。
+
+## 升级与数据
+
+升级或卸载前先点 **Stop GPUQ**。程序安装在 `%LOCALAPPDATA%\Programs\GPUQ`，数据和日志保留在 `%LOCALAPPDATA%\GPUQ\sandbox` 和 `%LOCALAPPDATA%\GPUQ\ssh`。启动失败时查看对应目录下的 `desktop.log`。
+
+旧桌面版的 `servers.json`、凭据和单机作业不会自动导入。请等旧队列跑完或停掉原调度器，避免重复提交。[v0.3.1 归档](https://github.com/lsjhaha/gpuq/tree/v0.3.1)保留了之前的代码与文档。
+
+## 构建与许可
+
+准备 Python 3.10 以上版本及 pip、Node.js 20 和 NSIS 3。在仓库根目录执行以下命令，选择新的输出目录构建。
 
 ```powershell
-copy servers.example.json servers.json
-notepad servers.json
+cd gpuq-web/web
+npm ci
+npm run build
+cd ../..
+python desktop/build.py --output build/windows
 ```
 
-运行源码：
-
-```powershell
-python gpu_server_tool.py
-```
-
-或者使用启动脚本：
-
-```powershell
-run_gpu_server_tool.bat
-```
-
-## 便携版 EXE
-
-构建独立可执行文件：
-
-```powershell
-build_exe.bat
-```
-
-输出路径：
-
-```text
-dist/GPU_Server_Control.exe
-```
-
-运行时请把 `servers.json` 放在 exe 同目录。
-
-## 服务器配置
-
-`servers.json` 是一个服务器数组，例如：
-
-```json
-[
-  {
-    "alias": "gpu-01",
-    "hostname": "192.168.1.101",
-    "user": "your_user"
-  },
-  {
-    "alias": "gpu-02",
-    "hostname": "example.host.name",
-    "user": "root",
-    "port": 32761
-  },
-  {
-    "alias": "gpu-03",
-    "hostname": "192.168.1.103",
-    "user": "your_user",
-    "password": "optional_password"
-  }
-]
-```
-
-字段说明：
-
-- `alias`：唯一显示名
-- `hostname`：IP 或域名
-- `user`：SSH 用户名
-- `port`：可选，默认 `22`
-- `password`：可选，留空表示使用密钥登录
-
-默认 SSH 密钥路径：
-
-```text
-%USERPROFILE%\.ssh\id_ed25519
-```
-
-## Conda 环境迁移
-
-程序执行流程如下：
-
-```text
-1. SSH 到源服务器
-2. 检查源环境目录
-3. 确保 conda-pack 可用
-4. 把环境打包到共享目录
-5. SSH 到目标服务器
-6. 如有需要，处理源/目标共享路径不同的问题
-7. 解压到目标 conda 的 envs 目录
-8. 执行 conda-unpack
-```
-
-如果同一块共享存储在不同服务器上的挂载路径不同，这个工具也支持分别填写源路径和目标路径。
-
-## 任务队列
-
-`Queue Runner` 页面封装了内置的 `queue_runner/gpuq` 调度脚本。
-
-典型流程：
-
-```text
-1. 选择服务器
-2. 设置一个远端可写的 gpuq 目录
-3. 点击 Install/Sync
-4. 在界面中添加任务
-5. 启动 daemon
-6. 刷新状态或查看日志
-```
-
-队列程序会把状态文件写入远端 `gpuq` 目录。如果共享存储只读，可以用自己的目录，例如 `/home/<user>/.gpuq-runner`。
-
-## 常见问题
-
-### `servers.json format error`
-
-JSON 最后一项后面不能多写逗号。
-
-### `Cannot find conda executable`
-
-请填写 Conda 的安装根目录，也就是包含 `bin/` 的那一级目录。
-
-例如：
-
-```text
-/data/user/miniconda3
-```
-
-### `Archive is not visible on target server`
-
-常见原因有：
-
-- 源服务器和目标服务器并不共享同一块存储
-- 两台服务器上的挂载路径不同
-- 目标用户没有权限读取压缩包
-
-### Queue Runner 出现权限错误
-
-说明配置的远端 `gpuq` 目录对当前用户不可写。
-
-建议改用：
-
-```text
-/home/<user>/.gpuq-runner
-```
-
-## 开发
-
-语法检查：
-
-```powershell
-python -m py_compile gpu_server_tool.py
-```
-
-构建 exe：
-
-```powershell
-build_exe.bat
-```
-
-## 许可证
-
-新增的 GPUQ Web 采用 [MIT 许可证](../gpuq-web/LICENSE)。原 Windows 桌面版和队列工具尚未声明许可证。
+构建脚本会校验内置 Python 和 Windows 依赖的哈希。GPUQ Desktop 沿用 [GPUQ Web 的 MIT 许可证](../gpuq-web/LICENSE)。安装包附带第三方声明和依赖许可。原桌面版和单机队列脚本尚未声明许可证。

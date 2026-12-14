@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+from collections import Counter, deque
 import datetime as dt
 import fcntl
 import json
@@ -168,7 +169,7 @@ def now_iso() -> str:
 def parse_time(value: str | None) -> dt.datetime | None:
     if not value:
         return None
-    return dt.datetime.fromisoformat(value)
+    return dt.datetime.fromisoformat(value).astimezone()
 
 
 def format_time(value: str | None) -> str:
@@ -297,7 +298,7 @@ def parse_schedule(raw: str) -> str | None:
     text = raw.strip()
     if not text:
         return None
-    if text.startswith("+"):
+    if re.fullmatch(r"\+(?:\d+\s*[hms]\s*)+", text, re.IGNORECASE):
         total_s = 0
         for m in re.finditer(r"(\d+)\s*(h|m|s)", text[1:], re.IGNORECASE):
             val = int(m.group(1))
@@ -312,7 +313,7 @@ def parse_schedule(raw: str) -> str | None:
             return (now() + dt.timedelta(seconds=total_s)).replace(microsecond=0).isoformat()
     try:
         ts = dt.datetime.fromisoformat(text)
-        return ts.isoformat()
+        return ts.astimezone().isoformat()
     except ValueError:
         pass
     try:
@@ -875,19 +876,19 @@ class Dashboard:
             if result is None:
                 result = fallback_add_form(self._config, metrics, argparse.Namespace(
                     name=None, command=None, cwd=None, gpus=None,
-                    queue=self._filter_queue, priority=None, schedule_at=None,
+                    queue=self._filter_queue, priority=None, schedule_at=None, conda_env=None,
                     launch_hold_s=None,
                 ))
             if result:
                 launch_hold_raw = (result.get("launch_hold_s") or "").strip()
                 args = argparse.Namespace(
-                    name=result.get("name"),
+                    name=result.get("name"), argv=[], dry_run=False, json=False,
                     command=result.get("command"),
                     cwd=result.get("cwd"),
                     gpus=result.get("gpus"),
                     queue=result.get("queue"),
                     priority=int(result.get("priority", 0)) if result.get("priority") else None,
-                    schedule_at=result.get("schedule"),
+                    schedule_at=result.get("schedule") or result.get("scheduled_after"),
                     conda_env=result.get("conda_env"),
                     launch_hold_s=int(launch_hold_raw) if launch_hold_raw else None,
                     idle_util_threshold=None,
@@ -1569,7 +1570,6 @@ def render_summary(state: dict[str, Any]) -> str:
 
 
 def gpu_idle_reason(job: dict[str, Any], metrics: list[dict[str, Any]]) -> tuple[bool, list[str]]:
-    wanted = set(job["gpus"])
     available = {item["index"]: item for item in metrics}
     reasons = []
     for gpu_id in job["gpus"]:
@@ -1581,9 +1581,6 @@ def gpu_idle_reason(job: dict[str, Any], metrics: list[dict[str, Any]]) -> tuple
             reasons.append(f"GPU {gpu_id} util={gpu['util']}%")
         if gpu["mem_used"] > job["idle_mem_threshold_mb"]:
             reasons.append(f"GPU {gpu_id} mem={gpu['mem_used']}MB")
-    missing = wanted - set(available)
-    for gpu_id in sorted(missing):
-        reasons.append(f"GPU {gpu_id} 缺失")
     return (len(reasons) == 0, reasons)
 
 
@@ -1622,17 +1619,17 @@ def build_wrapper_script(job: dict[str, Any], run_dir: Path, log_path: Path, exi
         {{
           echo "[gpuq] started_at: $(date '+%F %T %z')"
           echo "[gpuq] job_id: {job['id']}"
-          echo "[gpuq] cwd: {job['cwd']}"
+          printf '%s\\n' {shlex.quote("[gpuq] cwd: " + job['cwd'])}
           echo "[gpuq] gpus: {','.join(str(g) for g in job['gpus'])}"
-          echo "[gpuq] command: {job['command']}"{echo_env}
+          printf '%s\\n' {shlex.quote("[gpuq] command: " + job['command'])}{echo_env}
         }} >> "$LOG_FILE"
 
-        if ! cd {shlex.quote(job['cwd'])}; then
+        cd -- {shlex.quote(job['cwd'])} || {{
           rc=$?
-          echo "[gpuq] cd failed: {job['cwd']}" >> "$LOG_FILE"
+          printf '%s\\n' {shlex.quote("[gpuq] cd failed: " + job['cwd'])} >> "$LOG_FILE"
           printf '%s\\n' "$rc" > "$EXIT_FILE"
           exit "$rc"
-        fi
+        }}
 
         {conda_init}{conda_activate}{exports}bash -lc {shlex.quote(job['command'])} >> "$LOG_FILE" 2>&1
         rc=$?
@@ -1870,6 +1867,14 @@ def cmd_doctor(_: argparse.Namespace) -> int:
 
 
 def cmd_add(args: argparse.Namespace) -> int:
+    if args.argv:
+        if args.command is not None or args.argv[0] != "--" or len(args.argv) == 1:
+            raise CliError("请选择 --command '命令' 或 -- 命令 参数")
+        args.command = shlex.join(args.argv[1:])
+    if args.command is not None and not args.command.strip():
+        raise CliError("运行命令不能为空")
+    if not args.command and (args.json or not sys.stdin.isatty()):
+        raise CliError("非交互提交需要 --command '命令' 或 -- 命令 参数")
     ensure_layout()
     metrics = load_gpu_metrics()
     with state_lock():
@@ -1910,17 +1915,20 @@ def cmd_add(args: argparse.Namespace) -> int:
         else:
             form_data = fallback_add_form(config, metrics, args)
 
-    name = form_data.get("name") or args.name or prompt("任务名", derive_name(form_data.get("command", "cmd"), next_job_id))
     command = form_data.get("command") or args.command or prompt("运行命令", allow_empty=False)
-    cwd = form_data.get("cwd") or args.cwd or prompt("运行目录", str(BASE_DIR))
+    name = form_data.get("name") or args.name
+    if not name:
+        name = derive_name(command, next_job_id)
+        if not args.command:
+            name = prompt("任务名", name)
+    cwd = form_data.get("cwd") or args.cwd or (os.getcwd() if args.command else prompt("运行目录", str(BASE_DIR)))
     gpu_text = form_data.get("gpus") or args.gpus
-    if gpu_text is None:
-        gpu_text = prompt(
-            "GPU 列表，逗号分隔，留空表示全部",
-            ",".join(str(g) for g in default_gpus) if default_gpus else "all",
-            allow_empty=True,
-        )
-    gpus = parse_gpu_list(gpu_text, default_gpus)
+    if gpu_text is None and not args.command:
+        gpu_text = prompt("GPU 列表，逗号分隔，留空表示全部", ",".join(map(str, default_gpus)), allow_empty=True)
+    gpus = gpu_text if isinstance(gpu_text, list) else parse_gpu_list(gpu_text, default_gpus)
+    missing = sorted(set(gpus) - set(gpu_index_list(metrics)))
+    if not gpus or missing:
+        raise CliError(f"无效 GPU 列表: {gpus}，当前可用编号: {gpu_index_list(metrics)}")
     queue = (form_data.get("queue") if form_data and form_data.get("queue") else None) or args.queue or config.get("default_queue", "default")
     priority_raw = form_data.get("priority", "") if form_data else ""
     if priority_raw and str(priority_raw).strip():
@@ -1930,7 +1938,7 @@ def cmd_add(args: argparse.Namespace) -> int:
     else:
         priority_val = int(config.get("default_priority", 0))
     schedule_raw = (form_data.get("schedule", "") if form_data else "") or args.schedule_at or ""
-    scheduled_after = parse_schedule(schedule_raw) if schedule_raw else None
+    scheduled_after = form_data.get("scheduled_after") or (parse_schedule(schedule_raw) if schedule_raw else None)
 
     with state_lock():
         state = load_state()
@@ -1947,39 +1955,133 @@ def cmd_add(args: argparse.Namespace) -> int:
             priority=priority_val,
             scheduled_after=scheduled_after,
             conda_env=conda_env if conda_env else None,
-            launch_hold_s=args.launch_hold_s,
+            launch_hold_s=int(form_data.get("launch_hold_s") or 0) if form_data.get("launch_hold_s") else args.launch_hold_s,
             idle_util_threshold=args.idle_util_threshold,
             idle_mem_threshold_mb=args.idle_mem_threshold_mb,
             idle_streak_required=args.idle_streak_required,
             set_cuda_visible_devices=args.set_cuda_visible_devices,
         )
-        save_state(state)
-    print(style(f"已加入队列: job {job['id']}", "green", bold=True))
+        if not args.dry_run:
+            save_state(state)
+    if args.json:
+        print_json({"submitted": not args.dry_run, "job": job})
+        return 0
+    if args.dry_run:
+        print("预览 · 未加入队列")
+    else:
+        print(style(f"已加入队列: job {job['id']}", "green", bold=True))
     print(render_job_detail(job))
     return 0
+
+
+def print_json(value: Any) -> None:
+    print(json.dumps(value, ensure_ascii=False, separators=(",", ":")), flush=True)
+
+
+def brief(job: dict[str, Any]) -> dict[str, Any]:
+    return {k: job.get(k) for k in ("id", "name", "queue", "priority", "status", "gpus", "scheduled_after", "exit_code")}
 
 
 def cmd_list(args: argparse.Namespace) -> int:
     with state_lock():
         state = load_state()
+    jobs = sorted(state["jobs"], key=job_sort_key)
+    if args.queue:
+        jobs = [j for j in jobs if j["queue"] == args.queue]
+    if args.status:
+        jobs = [j for j in jobs if j["status"] in args.status]
+    elif not args.all:
+        jobs = [j for j in jobs if j["status"] in {"queued", "running"}]
+    if args.limit:
+        jobs = jobs[:args.limit]
+    if args.json:
+        print_json([brief(j) for j in jobs])
+        return 0
     print(banner("队列"))
     print(render_summary(state))
     print()
-    print(render_jobs(state, include_done=args.all, queue=args.queue))
+    print(render_jobs({"jobs": jobs}, include_done=True))
     return 0
 
 
 def cmd_show(args: argparse.Namespace) -> int:
     with state_lock():
-        state = load_state()
-        job = find_job(state, args.job_id)
-    print(render_job_detail(job))
+        job = find_job(load_state(), args.job_id)
+    if args.json:
+        print_json(job)
+    else:
+        print(render_job_detail(job))
     return 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    print_status(include_done=args.all)
+    if not args.json:
+        print_status(include_done=args.all)
+        return 0
+    with state_lock():
+        state, config = load_state(), load_config()
+    metrics = load_gpu_metrics()
+    session = config["daemon_session_name"]
+    jobs = state["jobs"]
+    head = first_job(state, "queued")
+    print_json({
+        "daemon": screen_exists(session) if shutil.which("screen") else None,
+        "gpus": metrics, "counts": dict(Counter(j["status"] for j in jobs)),
+        "jobs": [brief(j) for j in sorted(jobs,key=job_sort_key)
+                 if args.all or j["status"] in ("running", "queued")],
+        "next": head["id"] if head else None,
+        "gpu_blockers": gpu_idle_reason(head, metrics)[1] if head else [],
+    })
     return 0
+
+
+def cmd_why(args: argparse.Namespace) -> int:
+    """Describe the default daemon's queue order without taking the writer lock during probes."""
+    with state_lock():
+        state, config = load_state(), load_config()
+    job = find_job(state, args.job_id)
+    reasons = []
+    if job["status"] == "queued":
+        scheduled = parse_time(job.get("scheduled_after"))
+        running = first_job(state, "running")
+        head = first_job(state, "queued")
+        if scheduled and scheduled > now():
+            reasons.append(f"定时启动 {scheduled.isoformat()}")
+        if running:
+            reasons.append(f"等待当前任务 #{running['id']} 结束")
+        if head and head["id"] != job["id"] and not (scheduled and scheduled > now()):
+            reasons.append(f"队首任务为 #{head['id']}")
+        if not shutil.which("screen"):
+            reasons.append("缺少 screen")
+        elif not screen_exists(config["daemon_session_name"]):
+            reasons.append("默认后台调度器未运行，前台调度请查看运行终端")
+        if shutil.which("nvidia-smi"):
+            idle, blockers = gpu_idle_reason(job, load_gpu_metrics())
+            reasons.extend(blockers)
+            if idle:
+                reasons.append(f"当前 GPU 符合空闲阈值，启动需要连续 {job['idle_streak_required']} 次检测")
+        else:
+            reasons.append("缺少 nvidia-smi，无法检查 GPU")
+    if args.json:
+        print_json({"job": brief(job), "checks": reasons})
+    else:
+        print(f"#{job['id']} {job['name']} · {job['status']}")
+        for reason in reasons:
+            print(f"  {reason}")
+    return 0
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    # Read-only: polling must not advance the scheduler's idle streak.
+    iteration = 0
+    while True:
+        if not args.json and sys.stdout.isatty():
+            print("\033[2J\033[H", end="")
+        cmd_status(args)
+        iteration += 1
+        if args.count and iteration >= args.count:
+            return 0
+        time.sleep(args.interval)
 
 
 def cmd_remove(args: argparse.Namespace) -> int:
@@ -2099,8 +2201,8 @@ def cmd_logs(args: argparse.Namespace) -> int:
         raise CliError(f"日志文件不存在: {log_path}")
     print(f"log: {log_path}")
     with log_path.open("r", encoding="utf-8", errors="replace") as fh:
-        lines = fh.readlines()
-    for line in lines[-args.lines :]:
+        lines = deque(fh, maxlen=args.lines)
+    for line in lines:
         print(line.rstrip("\n"))
     return 0
 
@@ -2332,8 +2434,8 @@ def cmd_daemon_logs(args: argparse.Namespace) -> int:
         print(f"log file not found: {path}")
         return 0
     with path.open("r", encoding="utf-8", errors="replace") as fh:
-        lines = fh.readlines()
-    for line in lines[-args.lines :]:
+        lines = deque(fh, maxlen=args.lines)
+    for line in lines:
         print(line.rstrip("\n"))
     return 0
 
@@ -2374,12 +2476,19 @@ def cmd_config_reset(_: argparse.Namespace) -> int:
     return 0
 
 
+def positive_int(value: str) -> int:
+    if int(value) < 1:
+        raise argparse.ArgumentTypeError("需要正整数")
+    return int(value)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="gpuq",
         description="GPU 排队调度器：等待指定 GPU 空闲后，在 screen 中按队列顺序运行任务。",
     )
-    sub = parser.add_subparsers(dest="command")
+    parser.add_argument("--version", action="version", version="gpuq 0.4.0")
+    sub = parser.add_subparsers(dest="action")
 
     init_p = sub.add_parser("init", help="初始化运行目录")
     init_p.set_defaults(func=cmd_init)
@@ -2405,11 +2514,17 @@ def build_parser() -> argparse.ArgumentParser:
         type=parse_bool,
         help="是否自动注入 CUDA_VISIBLE_DEVICES=true/false",
     )
+    add_p.add_argument("--dry-run", action="store_true", help="预览配置，不加入队列")
+    add_p.add_argument("--json", action="store_true", help="输出 JSON，适合脚本调用")
+    add_p.add_argument("argv", nargs=argparse.REMAINDER, help="-- 后直接写命令和参数")
     add_p.set_defaults(func=cmd_add)
 
     list_p = sub.add_parser("list", help="查看队列")
     list_p.add_argument("--all", action="store_true", help="包含已完成和失败的历史任务")
     list_p.add_argument("--queue", help="只显示指定队列")
+    list_p.add_argument("--status", choices=STATUS_STYLES, action="append", help="按状态过滤，可重复指定")
+    list_p.add_argument("--limit", type=positive_int)
+    list_p.add_argument("--json", action="store_true")
     list_p.set_defaults(func=cmd_list)
 
     queues_p = sub.add_parser("queues", help="查看所有队列概览")
@@ -2422,11 +2537,25 @@ def build_parser() -> argparse.ArgumentParser:
 
     show_p = sub.add_parser("show", help="查看单个任务详情")
     show_p.add_argument("job_id", type=int)
+    show_p.add_argument("--json", action="store_true")
     show_p.set_defaults(func=cmd_show)
 
     status_p = sub.add_parser("status", help="查看 GPU 和队列状态")
     status_p.add_argument("--all", action="store_true", help="展示完整历史")
+    status_p.add_argument("--json", action="store_true")
     status_p.set_defaults(func=cmd_status)
+
+    why_p = sub.add_parser("why", help="查看定时、排队顺序和 GPU 占用原因")
+    why_p.add_argument("job_id", type=positive_int)
+    why_p.add_argument("--json", action="store_true")
+    why_p.set_defaults(func=cmd_why)
+
+    watch_p = sub.add_parser("watch", help="只读刷新 GPU 和队列，不运行调度器")
+    watch_p.add_argument("--interval", type=positive_int, default=5)
+    watch_p.add_argument("--count", type=positive_int)
+    watch_p.add_argument("--json", action="store_true", help="每次刷新输出一行 JSON")
+    watch_p.add_argument("--all", action="store_true")
+    watch_p.set_defaults(func=cmd_watch)
 
     remove_p = sub.add_parser("remove", help="删除非运行中的任务")
     remove_p.add_argument("job_id", type=int)
@@ -2443,7 +2572,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     logs_p = sub.add_parser("logs", help="查看任务日志尾部")
     logs_p.add_argument("job_id", type=int)
-    logs_p.add_argument("--lines", type=int, default=50)
+    logs_p.add_argument("--lines", type=positive_int, default=50)
     logs_p.set_defaults(func=cmd_logs)
 
     run_p = sub.add_parser("run", help="前台运行调度器")
@@ -2466,7 +2595,7 @@ def build_parser() -> argparse.ArgumentParser:
     daemon_status_p.set_defaults(func=cmd_daemon_status)
 
     daemon_logs_p = daemon_sub.add_parser("logs", help="查看后台守护进程日志")
-    daemon_logs_p.add_argument("--lines", type=int, default=80)
+    daemon_logs_p.add_argument("--lines", type=positive_int, default=80)
     daemon_logs_p.set_defaults(func=cmd_daemon_logs)
 
     config_p = sub.add_parser("config", help="查看或修改默认配置")
@@ -2489,13 +2618,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
-    try:
-        require_binary("screen")
-    except CliError as exc:
-        print(f"错误: {exc}", file=sys.stderr)
-        return 2
-    if args.command is None:
+    if args.action is None:
         try:
+            require_binary("screen")
             Dashboard().run()
         except CliError as exc:
             print(f"错误: {exc}", file=sys.stderr)
@@ -2504,8 +2629,12 @@ def main() -> int:
             print()
         return 0
     try:
+        if args.action in ("run", "daemon"):
+            require_binary("screen")
         return int(args.func(args))
-    except CliError as exc:
+    except KeyboardInterrupt:
+        return 130
+    except (CliError, ValueError, EOFError) as exc:
         print(f"错误: {exc}", file=sys.stderr)
         return 2
     except subprocess.CalledProcessError as exc:
