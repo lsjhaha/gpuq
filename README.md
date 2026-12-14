@@ -1,10 +1,12 @@
 # GPUQ
 
-**A GPU queue and experiment tracker for research labs running on shared Linux servers.**
+**One GPU queue for your lab’s servers.** Submit jobs through the web, the CLI or an AI agent. GPUQ finds free GPUs across the servers you choose. See what’s queued, training or awaiting evaluation in a live matrix, then compare checkpoints in TensorBoard.
+
+**实验室的多台 GPU 服务器，共用一个队列。** 通过网页、命令行或 AI Agent 提交任务，GPUQ 会在你指定的服务器之间自动选卡调度。实验矩阵里一眼就能看出哪些任务还在排队、哪些模型训完了还没评测。点开内嵌的 TensorBoard，就能对比不同 checkpoint 的表现。
 
 **English** · [简体中文](README.zh-CN.md) · [Download GPUQ Web](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/gpuq-web-v0.4.1.tar.gz) · [Setup guide](gpuq-web/README.md) · [Windows installer](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/GPUQ-Desktop-0.4.1-x64.exe) · [Standalone CLI](queue_runner/README.md)
 
-You left 24 runs overnight. By morning, all four methods have finished on three datasets. Two jobs are still queued. One ran out of memory. Which runs need your attention before you can finish the table?
+You queued **six datasets × four methods** overnight. By morning, 18 of 24 runs have finished. Here’s where the other six stand.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="gpuq-web/docs/images/transfer-dark-en.png">
@@ -13,7 +15,7 @@ You left 24 runs overnight. By morning, all four methods have finished on three 
 
 In this [sample sweep](gpuq-web/docs/examples/transfer.json), open **Food-101 × Full fine-tune** to see the error. The two waiting jobs are both on SUN397. You can export the table as CSV.
 
-GPUQ Web runs under your account and connects to the lab's servers over SSH. Submit a sweep to a shared queue, follow each training run through evaluation, and compare the results in TensorBoard. Keep the dataset names, config paths and metric tags you use in your paper and code.
+GPUQ connects to your lab’s Linux servers over SSH using your account. The matrix uses the dataset names and methods from your project. Open a score to trace it back to the checkpoint used for evaluation.
 
 ## Try it with a coding agent
 

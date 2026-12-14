@@ -1,10 +1,12 @@
 # GPUQ
 
-**在实验室的多台 GPU 服务器上排队跑实验，跟踪每组训练和评测。**
+**实验室的多台 GPU 服务器，共用一个队列。** 通过网页、命令行或 AI Agent 提交任务，GPUQ 会在你指定的服务器之间自动选卡调度。实验矩阵里一眼就能看出哪些任务还在排队、哪些模型训完了还没评测。点开内嵌的 TensorBoard，就能对比不同 checkpoint 的表现。
+
+**One GPU queue for your lab’s servers.** Submit jobs through the web, the CLI or an AI agent. GPUQ finds free GPUs across the servers you choose. See what’s queued, training or awaiting evaluation in a live matrix, then compare checkpoints in TensorBoard.
 
 [English](README.md) · **简体中文** · [下载 GPUQ Web](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/gpuq-web-v0.4.1.tar.gz) · [使用指南](gpuq-web/README.zh-CN.md) · [下载 Windows 版](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/GPUQ-Desktop-0.4.1-x64.exe) · [单机 CLI](queue_runner/README.zh-CN.md)
 
-昨晚把 4 种微调方法放到 6 个数据集上跑。早上起来，24 组实验跑完了 18 组。剩下的 6 组里，哪些还在跑，哪些没排到卡，哪些需要你处理？
+昨晚提交了 **6 个数据集 × 4 种微调方法**，早上已有 18 组跑完。剩下 6 组的进度都在这张表里。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="gpuq-web/docs/images/transfer-dark-zh.png">
@@ -13,7 +15,7 @@
 
 点开[示例矩阵](gpuq-web/docs/examples/transfer.json)里的 **Food-101 × Full fine-tune**，能看到失败原因是显存不足。SUN397 还有两组在排队。前三个数据集已经跑齐，可以导出 CSV 整理结果。
 
-GPUQ Web 通过你的 SSH 账号连接实验室的 Linux 服务器。你可以把一批实验交给同一个队列，按论文里的数据集和方法查看进度，追溯每次评测读了哪个 checkpoint，再打开内嵌的 TensorBoard 比较曲线。
+GPUQ 通过你的 SSH 账号连接实验室的 Linux 服务器。实验矩阵沿用项目里的数据集名和方法名，点开评测结果就能追溯到实际使用的 checkpoint。
 
 ## 让 Agent 一句话部署
 
