@@ -179,7 +179,7 @@ const editNotes = ref('')
 
 const isLive = computed(() => job.value.status === 'running')
 const activityProcess = computed(() => job.value.activity?.process_alive === true ? uiText('Alive') : job.value.activity?.process_alive === false ? uiText('Not alive') : uiText('Unknown'))
-const activityGpu = computed(() => job.value.activity?.gpu_util == null ? uiText('No recent sample') : `${job.value.activity.gpu_util}% · ${job.value.activity.gpu_mem_used_mb} MB`)
+const activityGpu = computed(() => job.value.cpu_only ? uiText('仅 CPU') : job.value.activity?.gpu_util == null ? uiText('No recent sample') : `${job.value.activity.gpu_util}% · ${job.value.activity.gpu_mem_used_mb} MB`)
 const activityLog = computed(() => job.value.activity?.log_age_seconds == null ? uiText('Unknown') : uiText('updated {0} ago', formatDuration(job.value.activity.log_age_seconds)))
 const progressText = computed(() => job.value.progress_total ? `${job.value.progress_current || 0}/${job.value.progress_total}` : '-')
 

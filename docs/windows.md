@@ -2,12 +2,12 @@
 
 **English** · [简体中文](windows.zh-CN.md) · [GPUQ home](../README.md)
 
-[Download GPUQ Desktop 0.4.0 for Windows x64](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/GPUQ-Desktop-0.4.0-x64.exe)
+[Download GPUQ Desktop 0.4.1 for Windows x64](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/GPUQ-Desktop-0.4.1-x64.exe)
 
-The installer includes the GPUQ Web scheduler, dashboard, CLI, Python runtime and TensorBoard. It installs for your Windows account and adds a **GPUQ** folder to the Start menu. The installer is unsigned. Check its SHA-256 against [SHA256SUMS](https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/SHA256SUMS).
+The installer includes the GPUQ Web scheduler, dashboard, CLI, Python runtime and TensorBoard. It installs for your Windows account and adds a **GPUQ** folder to the Start menu. The installer is unsigned. Check its SHA-256 against [SHA256SUMS](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/SHA256SUMS).
 
 ```powershell
-Get-FileHash .\GPUQ-Desktop-0.4.0-x64.exe -Algorithm SHA256
+Get-FileHash .\GPUQ-Desktop-0.4.1-x64.exe -Algorithm SHA256
 ```
 
 ## Start with the sandbox

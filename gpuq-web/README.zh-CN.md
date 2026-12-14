@@ -18,9 +18,9 @@
 沙箱自带三台模拟服务器和一个在 CPU 上训练的回归示例。准备 Linux 或 WSL2，以及支持 venv 的 Python 3.10 或 3.11。发布包已编译好网页。
 
 ```bash
-curl -fLO https://github.com/lsjhaha/gpuq/releases/download/v0.4.0/gpuq-web-v0.4.0.tar.gz
-tar -xzf gpuq-web-v0.4.0.tar.gz
-cd gpuq-web-v0.4.0
+curl -fLO https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/gpuq-web-v0.4.1.tar.gz
+tar -xzf gpuq-web-v0.4.1.tar.gz
+cd gpuq-web-v0.4.1
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r backend/requirements.txt
@@ -44,6 +44,8 @@ GPUQ_V2_STATE="$(mktemp -d)" GPUQ_V2_PORT=5183 ./start.sh
 在「作业池」展开「排队诊断」。图中 `train-8gpu` 限定在 `atlas-01`，要求单机 8 卡，目前只有 3 张可用。提交时可列出多个允许主机，GPUQ 会逐台检查 GPU 型号、数量和可用资源。终端里用 `./scripts/gpuq-web queue` 也能查等待原因。
 
 ![八卡作业的允许主机、单机可用卡数和排队原因](docs/images/queue-zh.png)
+
+作业池在前台时每 10 秒刷新一次。页面列出当前筛选条件下的全部运行中、排队中作业，以及最近 50 条历史。纯 CPU 任务显示「仅 CPU」。多卡任务显示分配到的卡中最高的整卡利用率，共卡进程的负载也会计入。没有读数时显示「暂无采样」，实际测到零时显示 `0%`。
 
 ## 实验清单
 
@@ -100,7 +102,7 @@ export GPUQ_WEB_API_URL=http://127.0.0.1:5182
 
 ![TensorBoard 并排展示不同学习率的训练损失和评测 RMSE，横轴为训练步数](docs/images/curves-zh.png)
 
-点 **展开视图**，分别固定 `train/loss` 和 `eval/RMSE` 两张图，宽屏下可以并排看。要复现图中的配色，在运行列表里用 `^lr=` 筛选，把平滑系数调到 0，再点运行列表旁的调色盘，用正则 `^(lr=[0-9.]+)` 按学习率分配颜色。同一种颜色在左右两张图里对应同一组实验。沿横轴看曲线下降的速度，再把鼠标移到 step 59，读取每组实验最后一次的损失和误差。
+固定 `train/loss` 和 `eval/RMSE` 两张图，就能像上图一样在实验页并排查看。GPUQ 的筛选器和 TensorBoard 的运行列表都保留在屏幕上。点 **展开视图** 可以放大图表。要复现图中的配色，在运行列表里用 `^lr=` 筛选，把平滑系数调到 0，再点运行列表旁的调色盘，用正则 `^(lr=[0-9.]+)` 按学习率分配颜色。同一种颜色在左右两张图里对应同一组实验。沿横轴看曲线下降的速度，再把鼠标移到 step 59，读取每组实验最后一次的损失和误差。
 
 以最后一个 step 为例，学习率 0.04、0.08、0.14 对应的 RMSE 分别是 **0.3577、0.0735、0.0082**。看图下方的 **原始值** 一列，可以核对这些读数。
 
@@ -132,6 +134,24 @@ GPUQ Web 供单人使用，监听本机回环地址。API 以当前用户的 SSH
 
 ![Conda 迁移表单已选定源端、目标端、环境 vision 和验证模块 torch](docs/images/conda-zh.png)
 
+在 SSH 实例中，先给两台服务器配置可读写的共享归档目录。可以在终端发起同样的迁移，把第二行的 17 换成第一行返回的迁移编号。
+
+```bash
+./scripts/gpuq-web migrate-conda --source atlas-01 --target cedar-02 --env vision --verify-imports torch
+./scripts/gpuq-web migration 17
+```
+
+要让调度器按需迁移，在实验清单顶层加入以下字段。默认策略 `existing` 只使用已就绪的环境。`auto_migrate` 允许 GPUQ 在需要时迁移并验证环境。项目代码和数据集需要在目标机上另行准备。
+
+```json
+{
+  "environment": "vision",
+  "conda_source_server": "atlas-01",
+  "conda_policy": "auto_migrate",
+  "verify_imports": "torch"
+}
+```
+
 ## CLI 与 agent
 
 用项目名和评测协议查看各组实验的最新状态。GPUQ 调度的实验会显示矩阵维度和批次数，导入的报告会显示来源和最近一次发布时间。把第二行的 42 换成提交回执里的编号，终端只在进度变化时输出一行。
@@ -143,7 +163,11 @@ GPUQ Web 供单人使用，监听本机回环地址。API 以当前用户的 SSH
 
 默认每 5 秒检查一次，全部完成后退出。按 Ctrl+C 停止查看，任务继续运行。外部报告持续发布时，可加 `--follow` 跟随新版本。加 `--json` 后每次更新输出一行 JSON。
 
-`./scripts/gpuq-web quickstart` 可以读取当前实例的用法。Agent 也可以通过 `/.well-known/gpuq.json` 找到入口。运行 `./scripts/install-agent` 安装当前用户的 CLI 链接和实验 skill，再将 `~/.local/bin` 加入 `PATH`。频繁查询同一实验时，把上一次返回的版本号传给 `gpuq-web progress RUN_ID --since REV`。[实验编写规范](skills/gpuq-experiments/SKILL.md)
+[实验 Skill](skills/gpuq-experiments/SKILL.md) 给第一次接触 GPUQ 的 Agent 提供项目命名、实验矩阵、TensorBoard writer、checkpoint 依赖和提交回执的操作约定。支持 [AGENTS.md](AGENTS.md) 的客户端可以直接从当前目录找到它。
+
+在 Linux 或 WSL2 中运行一次 `./scripts/install-agent`。安装脚本把 CLI 链接到 `~/.local/bin/gpuq-web`，把 Skill 链接到 `~/.codex/skills/gpuq-experiments` 和 `~/.agents/skills/gpuq-experiments`。自定义了 `CODEX_HOME` 时，第一份 Skill 会跟随该目录。将 `~/.local/bin` 加入 `PATH`，保留安装目录供这些链接使用。
+
+其他客户端可从 `/.well-known/gpuq.json` 发现服务。执行 `gpuq-web capabilities` 确认沙箱或 SSH 模式，`gpuq-web quickstart` 查看当前实例的用法，`gpuq-web guide --local` 离线阅读指南。Agent 频繁轮询时，传入上次返回的版本号 `gpuq-web progress RUN_ID --since REV`，进度未变时只返回简短提示。
 
 ## 测试与许可证
 

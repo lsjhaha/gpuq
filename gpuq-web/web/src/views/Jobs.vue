@@ -61,91 +61,87 @@
           <el-icon v-if="sortOrder === 'asc'"><SortUp /></el-icon>
           <el-icon v-else><SortDown /></el-icon>
         </el-button>
+        <span class="history-note">{{ uiText('全部活动作业与最近 50 条历史') }}</span>
       </div>
     </div>
 
-    <div class="table-card">
-      <el-table :data="jobs" stripe v-loading="loading" size="default" @sort-change="onTableSort">
-        <el-table-column prop="id" label="ID" width="60" sortable="custom" />
-        <el-table-column prop="name" :label="uiText('作业名称')" width="160" show-overflow-tooltip sortable="custom" />
-        <el-table-column :label="uiText('执行主机')" width="130" sortable="custom">
-          <template #default="{ row }">
-            {{ row.assigned_server || row.server_name || (row.placement_mode === 'auto' ? 'auto' : '-') }}
-          </template>
-        </el-table-column>
-        <el-table-column :label="uiText('允许主机')" min-width="140" show-overflow-tooltip><template #default="{row}">{{ hostScope(row) }}</template></el-table-column>
-        <el-table-column prop="queue" :label="uiText('队列')" width="75" />
-        <el-table-column prop="priority" :label="uiText('优先级')" width="85" sortable="custom" />
-        <el-table-column prop="status" :label="uiText('状态')" width="100">
-          <template #default="{ row }">
-            <span class="status-badge" :class="`badge-${row.status}`">{{ statusOptions.find(option => option.value === row.status)?.label || row.status }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column :label="uiText('标签')" width="160">
-          <template #default="{ row }">
-            <div class="tag-list" v-if="row.tags && row.tags.length">
-              <el-tag
-                v-for="t in row.tags" :key="t.id"
-                :color="t.color"
-                size="small"
-                effect="dark"
-                class="job-tag"
-                @click="filterTag = t.name"
-              >{{ t.name }}</el-tag>
-            </div>
-            <span v-else class="no-tags">-</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="GPUs" width="90">
-          <template #default="{ row }">
-            {{ row.cpu_only ? uiText('CPU only') : (row.assigned_gpus || row.gpus || (row.placement_mode === 'auto' ? uiText('{0} auto', row.gpu_count) : 'invalid')) }}
-          </template>
-        </el-table-column>
-        <el-table-column :label="uiText('开始时间')" width="150" show-overflow-tooltip sortable="custom">
-          <template #default="{ row }">{{ formatTime(row.started_at) }}</template>
-        </el-table-column>
-        <el-table-column :label="uiText('用时')" width="100">
-          <template #default="{ row }">{{ duration(row.started_at, row.finished_at, row.status) }}</template>
-        </el-table-column>
-        <el-table-column :label="uiText('活动')" width="165">
-          <template #default="{ row }">
-            <span v-if="row.status === 'running' && row.activity" class="activity-chip">
-              GPU {{ row.activity.gpu_util ?? '?' }}% · {{ durationShort(row.activity.runtime_seconds) }}
-            </span>
-            <span v-else class="muted-dash">-</span>
-          </template>
-        </el-table-column>
-        <el-table-column :label="uiText('Waiting')" width="210">
-          <template #default="{ row }">
-            <el-tooltip
-              v-if="row.status === 'queued' && row.wait_reason"
-              placement="top"
-              :content="waitDetails(row.wait_reason)"
-            >
-              <span class="wait-chip" :class="`wait-${row.wait_reason.status}`">
-                <span class="wait-dot"></span>
-                {{ systemMessage(row.wait_reason.message) }}
-              </span>
-            </el-tooltip>
-            <span v-else class="muted-dash">-</span>
-          </template>
-        </el-table-column>
-        <el-table-column prop="command" :label="uiText('命令')" min-width="150" show-overflow-tooltip />
-        <el-table-column :label="uiText('操作')" width="218" fixed="right">
-          <template #default="{ row }">
-            <div class="action-row">
-              <el-button class="action-detail" size="small" text type="primary" @click="$router.push(`/jobs/${row.id}`)"><el-icon><View /></el-icon>{{ uiText('详情') }}</el-button>
-              <el-button class="action-start" size="small" text type="success" @click="handleStart(row)" v-if="row.status === 'queued'"><el-icon><VideoPlay /></el-icon>{{ uiText('启动') }}</el-button>
-              <el-button size="small" text type="info" @click="handlePause(row)" v-if="row.status === 'queued'"><el-icon><VideoPause /></el-icon>{{ uiText('暂停') }}</el-button>
-              <el-button size="small" text type="success" @click="handleResume(row)" v-if="row.status === 'canceled'"><el-icon><Refresh /></el-icon>{{ uiText('恢复') }}</el-button>
-              <el-button size="small" text type="warning" @click="handleRetry(row)" v-if="['failed','lost','completed','completed_with_warnings','canceled'].includes(row.status)"><el-icon><RefreshRight /></el-icon>{{ uiText('重试') }}</el-button>
-              <el-button size="small" text type="danger" @click="handleStop(row)" v-if="['queued','running'].includes(row.status)"><el-icon><CircleClose /></el-icon>{{ uiText('停止') }}</el-button>
-              <el-button size="small" text type="danger" @click="handleDelete(row)" v-if="row.status !== 'running'"><el-icon><Delete /></el-icon>{{ uiText('删除') }}</el-button>
-            </div>
-          </template>
-        </el-table-column>
-      </el-table>
+    <div v-if="refreshError" role="status" class="pool-error">{{ uiText('刷新失败，将自动重试') }}</div>
+    <div class="table-card" v-loading="loading">
+      <table class="job-table">
+        <thead>
+          <tr>
+            <th v-for="col in columns" :key="col.key" :class="col.key" scope="col"
+                :aria-sort="sortField === col.key ? (sortOrder === 'asc' ? 'ascending' : 'descending') : undefined">
+              <button v-if="col.sort" class="column-sort" @click="sortBy(col.key)">
+                {{ col.label }} <span aria-hidden="true">{{ sortField === col.key ? (sortOrder === 'asc' ? '↑' : '↓') : '↕' }}</span>
+              </button>
+              <template v-else>{{ col.label }}</template>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="row in jobs" :key="row.id">
+            <td class="id"><router-link :to="'/jobs/'+row.id">{{ row.id }}</router-link></td>
+            <td class="name">
+              <router-link class="job-name clip" :to="'/jobs/'+row.id" :title="row.name">{{ row.name }}</router-link>
+              <code class="subline clip" :title="row.command">{{ row.command }}</code>
+              <div v-if="row.tags?.length" class="tag-list">
+                <el-tag v-for="t in row.tags" :key="t.id" :color="t.color" size="small" effect="dark"
+                  class="job-tag" @click="filterTag = t.name">{{ t.name }}</el-tag>
+              </div>
+            </td>
+            <td class="status">
+              <span class="status-badge" :class="'badge-'+row.status">{{ statusOptions.find(s => s.value === row.status)?.label || row.status }}</span>
+            </td>
+            <td class="server_name">
+              <span class="clip" :title="row.assigned_server || row.server_name">{{ row.assigned_server || row.server_name || uiText('自动选机') }}</span>
+              <span class="subline clip" :title="hostScope(row)">{{ scopeLabel(row) }}</span>
+            </td>
+            <td class="activity">
+              <span class="clip" :title="device(row)">{{ device(row) }}</span>
+              <el-tooltip v-if="row.status === 'queued' && row.wait_reason" placement="top" :content="waitDetails(row.wait_reason)">
+                <span class="subline clip wait-chip" :class="'wait-'+row.wait_reason.status">{{ systemMessage(row.wait_reason.message) }}</span>
+              </el-tooltip>
+              <template v-else-if="row.status === 'running' && !row.cpu_only">
+                <span v-if="hasSample(row)" class="gpu-meter" :title="sampleTitle(row)">
+                  <span class="track"><i :style="{width: row.activity.gpu_util+'%'}"/></span>
+                  {{ row.activity.gpu_util }}%
+                </span>
+                <span v-else class="subline">{{ uiText('暂无采样') }}</span>
+              </template>
+            </td>
+            <td class="priority">
+              <span class="clip" :title="row.queue">{{ row.queue }}</span>
+              <span class="subline">{{ uiText('优先级') }} {{ row.priority }}</span>
+            </td>
+            <td class="started_at" :title="row.started_at ? uiText('开始时间')+' · '+formatTime(row.started_at, true) : ''">
+              {{ runtime(row) }}
+              <span v-if="row.started_at" class="subline">{{ formatTime(row.started_at) }}</span>
+            </td>
+            <td class="pool-actions">
+              <div class="action-row">
+                <router-link :to="'/jobs/'+row.id">{{ uiText('详情') }}</router-link>
+                <el-dropdown trigger="click">
+                  <button class="more" :aria-label="uiText('操作')+' #'+row.id">•••</button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item v-if="row.status === 'queued'" @click="handleStart(row)">{{ uiText('启动') }}</el-dropdown-item>
+                      <el-dropdown-item v-if="row.status === 'queued'" @click="handlePause(row)">{{ uiText('暂停') }}</el-dropdown-item>
+                      <el-dropdown-item v-if="row.status === 'canceled'" @click="handleResume(row)">{{ uiText('恢复') }}</el-dropdown-item>
+                      <el-dropdown-item v-if="['failed','lost','completed','completed_with_warnings','canceled'].includes(row.status)" @click="handleRetry(row)">{{ uiText('重试') }}</el-dropdown-item>
+                      <el-dropdown-item v-if="['queued','running'].includes(row.status)" @click="handleStop(row)">{{ uiText('停止') }}</el-dropdown-item>
+                      <el-dropdown-item v-if="row.status !== 'running'" @click="handleDelete(row)">{{ uiText('删除') }}</el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <el-empty v-if="!loading && !jobs.length" :description="uiText('暂无作业')"/>
     </div>
+
 
     <!-- Add Job Dialog -->
     <el-dialog v-model="showAdd" :title="uiText('新建作业')" width="620px">
@@ -381,7 +377,7 @@
 <script setup lang="ts">
 import {systemMessage,uiText,localeTag} from '@/stores/i18n'
 import QueueOverview from '@/components/QueueOverview.vue'
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { fetchJobs, addJob, cancelJob, retryJob, deleteJob, fetchServers, fetchTags, createTag, updateTag, deleteTag, startJob, pauseJob, resumeJob, stopJob } from '@/stores/api'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute } from 'vue-router'
@@ -470,76 +466,134 @@ const placementOptions = computed(() => [
 
 const newTag = ref({ name: '', description: '', color: '#58a6ff' })
 
-// Raw data from server (filtered by server/tag/search, but NOT by status — for pill counts)
-const rawJobs = ref<any[]>([])
+const columns = computed(() => [
+  {key:'id', label:'ID', sort:true},
+  {key:'name', label:uiText('作业名称'), sort:true},
+  {key:'status', label:uiText('状态')},
+  {key:'server_name', label:uiText('主机'), sort:true},
+  {key:'activity', label:uiText('设备与活动')},
+  {key:'priority', label:uiText('队列与优先级'), sort:true},
+  {key:'started_at', label:uiText('用时与开始时间'), sort:true},
+  {key:'pool-actions', label:uiText('操作')},
+])
 
-// The displayed jobs: client-side status filter
+const rawJobs = ref<any[]>([])
+const refreshError = ref(false)
+let generation = 0
+let refreshing = false
+let refreshTimer: ReturnType<typeof setInterval>
 const jobs = computed(() => {
-  if (!multiStatus.value) return rawJobs.value
-  return rawJobs.value.filter((j: any) => j.status === multiStatus.value)
+  const selected = rawJobs.value.filter(row => !multiStatus.value || row.status === multiStatus.value)
+  const field = sortField.value
+  const direction = sortOrder.value === 'asc' ? 1 : -1
+  return selected.sort((a,b) => {
+    const left = a[field] ?? '', right = b[field] ?? ''
+    const cmp = typeof left === 'number' ? left - right : left.localeCompare(right, undefined, {numeric:true})
+    return direction * (cmp || a.id - b.id)
+  })
 })
 
-async function load() {
-  loading.value = true
+// Recent history is bounded separately so finished jobs never crowd out long runs.
+async function activeJobs(params: Record<string,string>, ticket: number) {
+  const rows = []
+  let cursor: number | undefined
+  do {
+    const {data} = await fetchJobs({...params, status:'running,queued', limit:200, envelope:1, cursor})
+    rows.push(...data.items)
+    cursor = data.next_cursor
+  } while (cursor && ticket === generation)
+  return rows
+}
+
+async function load(background = false) {
+  if (background && (refreshing || document.hidden)) return
+  const ticket = ++generation
+  refreshing = true
+  loading.value = !rawJobs.value.length && !background
+  const params: Record<string,string> = {sort:'id', order:'desc'}
+  if (filterServer.value) params.server = filterServer.value
+  if (filterTag.value) params.tag = filterTag.value
+  if (searchText.value) params.search = searchText.value
   try {
-    const params: any = {}
-    // Don't send status to API — we filter client-side for pill counts
-    if (filterServer.value) params.server = filterServer.value
-    if (filterTag.value) params.tag = filterTag.value
-    if (searchText.value) params.search = searchText.value
-    params.sort = sortField.value
-    params.order = sortOrder.value
-    const res = await fetchJobs(params)
-    rawJobs.value = res.data
+    const [active, history] = await Promise.all([
+      activeJobs(params, ticket),
+      fetchJobs({...params, status:'completed,completed_with_warnings,failed,lost,canceled', limit:50, include_wait:0}),
+    ])
+    if (generation !== ticket) return
+    const rows = new Map<number,any>()
+    for (const job of [...active,...history.data]) rows.set(job.id,job)
+    rawJobs.value = [...rows.values()]
+    refreshError.value = false
+  } catch {
+    if (generation === ticket) refreshError.value = true
   } finally {
-    loading.value = false
+    if (generation === ticket) {
+      loading.value = false
+      refreshing = false
+    }
   }
 }
 
 function onSearchInput() {
-  if (searchTimer) clearTimeout(searchTimer)
+  clearTimeout(searchTimer)
   searchTimer = setTimeout(load, 300)
 }
 
 function toggleOrder() {
   sortOrder.value = sortOrder.value === 'asc' ? 'desc' : 'asc'
-  load()
 }
 
-function onTableSort({ prop, order }: any) {
-  if (prop) sortField.value = prop
-  sortOrder.value = order === 'descending' ? 'desc' : 'asc'
-  load()
+function sortBy(field: string) {
+  if (sortField.value === field) toggleOrder()
+  else {
+    sortField.value = field
+    sortOrder.value = 'asc'
+  }
 }
 
-function formatTime(t: string | null) {
-  if (!t) return '-'
-  return new Date(t).toLocaleString(localeTag.value)
+function device(row: any) {
+  if (row.cpu_only) return uiText('仅 CPU')
+  const ids = row.assigned_gpus || row.gpus
+  return ids ? 'GPU ' + ids : uiText('{0} auto', row.gpu_count)
 }
 
-function duration(started: string | null, finished: string | null, status: string) {
-  if (!started) return '-'
-  const end = finished ? new Date(finished) : (status === 'running' ? new Date() : null)
-  if (!end) return '-'
-  const ms = end.getTime() - new Date(started).getTime()
-  if (ms < 0) return '-'
-  const s = Math.floor(ms / 1000)
-  if (s < 60) return `${s}s`
-  const m = Math.floor(s / 60)
-  const rs = s % 60
-  if (m < 60) return `${m}m${rs}s`
-  const h = Math.floor(m / 60)
-  const rm = m % 60
-  return `${h}h${rm}m`
+function hasSample(row: any) {
+  const value = row.activity?.gpu_util
+  return Number.isFinite(value) && value >= 0 && value <= 100
 }
 
-function durationShort(seconds: number | null | undefined) {
-  if (seconds == null) return '-'
-  const value = Math.max(0, Math.floor(Number(seconds)))
-  if (value < 60) return `${value}s`
-  if (value < 3600) return `${Math.floor(value / 60)}m`
-  if (value < 86400) return `${Math.floor(value / 3600)}h`
-  return `${Math.floor(value / 86400)}d`
+function sampleTitle(row: any) {
+  const sampled = row.activity?.gpu_sample_at
+  return uiText('整卡利用率，多卡取最高值，共卡时包含其他进程') + (sampled ? ' · ' + formatTime(sampled, true) : '')
+}
+
+// The API serializes naive UTC datetimes as ISO strings without Z.
+function timestamp(value: string) {
+  return new Date(/[Zz]|[+-]\d\d:?\d\d$/.test(value) ? value : value+'Z')
+}
+
+function formatTime(t: string, full = false) {
+  const date = timestamp(t)
+  if (full) return date.toLocaleString(localeTag.value)
+  const pad = (value: number) => String(value).padStart(2,'0')
+  return pad(date.getMonth()+1)+'-'+pad(date.getDate())+' '+pad(date.getHours())+':'+pad(date.getMinutes())
+}
+
+function runtime(row: any) {
+  if (!row.started_at) return '—'
+  const seconds = row.activity?.runtime_seconds ?? (row.finished_at
+    ? (timestamp(row.finished_at).getTime() - timestamp(row.started_at).getTime()) / 1000 : null)
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '—'
+  const s = Math.floor(seconds)
+  if (s < 60) return s + 's'
+  if (s < 3600) return Math.floor(s/60) + 'm ' + s%60 + 's'
+  if (s < 86400) return Math.floor(s/3600) + 'h ' + Math.floor(s/60)%60 + 'm'
+  return Math.floor(s/86400) + 'd ' + Math.floor(s/3600)%24 + 'h'
+}
+
+function scopeLabel(row: any) {
+  if (row.placement_mode !== 'auto') return uiText('指定主机')
+  return hostScope(row).split(' · ')[0]
 }
 
 function getTagJobCount(tagName: string) {
@@ -745,9 +799,19 @@ async function handleDeleteTag(tag: any) {
   } catch {}
 }
 
-// Reload on filter changes (multiStatus is client-side, no API call needed)
-watch([filterServer, filterTag], load)
-onMounted(() => { load(); loadServers(); loadTags(); loadAdmissionPolicy() })
+function refreshVisible() { if (!document.hidden) load(true) }
+watch([filterServer, filterTag], () => load())
+onMounted(() => {
+  load(); loadServers(); loadTags(); loadAdmissionPolicy()
+  refreshTimer = setInterval(refreshVisible, 10000)
+  document.addEventListener('visibilitychange', refreshVisible)
+})
+onBeforeUnmount(() => {
+  generation++
+  clearInterval(refreshTimer)
+  clearTimeout(searchTimer)
+  document.removeEventListener('visibilitychange', refreshVisible)
+})
 </script>
 
 <style scoped>
@@ -766,7 +830,66 @@ onMounted(() => { load(); loadServers(); loadTags(); loadAdmissionPolicy() })
 .status-pills{gap:4px}.status-pill{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--mute);font-size:13px;cursor:pointer}
 .status-pill:hover,.status-pill.active{color:var(--accent);background:var(--raised);border-color:var(--line)}
 .pill-count{min-width:17px;text-align:center;font:11px/17px var(--mono);background:var(--raised);border-radius:4px}
-.table-card{overflow:hidden}.table-card :deep(.el-table-fixed-column--right){background:var(--surface)}
+.history-note{margin-left:auto;font-size:12px;color:var(--mute)}
+.pool-error{margin:8px 0;color:var(--el-color-danger)}
+.table-card{container-type:inline-size;overflow:hidden}
+.job-table{border-collapse:collapse;table-layout:fixed;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+.job-table th,.job-table td{padding:10px;text-align:left;vertical-align:middle}
+.job-table th{background:var(--raised);color:var(--mute);font-weight:600;white-space:nowrap}
+.job-table td{border-top:1px solid var(--line);overflow-wrap:anywhere}
+.job-table tbody tr:hover{background:color-mix(in srgb,var(--raised) 60%,transparent)}
+.job-table a{color:var(--accent);text-decoration:none}
+.job-table a:hover{text-decoration:underline}
+.job-table .id{width:66px;padding-left:14px}
+.job-table .status{width:106px}
+.job-table .server_name{width:12%}
+.job-table .activity{width:15%}
+.job-table .priority{width:11%}
+.job-table .started_at{width:132px}
+.job-table .pool-actions{width:119px;text-align:right;padding-right:14px}
+.column-sort,.more{border:0;color:inherit;background:transparent;font:inherit;cursor:pointer;padding:0}
+.column-sort span{color:var(--mute);font-weight:400}
+.column-sort:hover,.column-sort:hover span,.column-sort:focus-visible{color:var(--accent)}
+.clip{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.job-table .job-name{color:var(--ink);font-weight:600;font-size:14px}
+.subline,.gpu-meter{display:block;font-size:12px;color:var(--mute);margin-top:3px}
+code.subline{font-family:var(--mono)}
+.gpu-meter{display:flex;align-items:center;gap:9px;max-width:146px;font-family:var(--mono)}
+.track{flex:1;max-width:92px;min-width:30px;height:5px;border-radius:4px;background:var(--line);overflow:hidden}
+.track i{display:block;height:100%;border-radius:inherit;background:var(--accent)}
+.action-row{display:flex;white-space:nowrap;overflow-wrap:normal;justify-content:flex-end;align-items:center;gap:8px}
+.more{padding:5px 6px;font-size:11px;letter-spacing:1px;border-radius:4px;color:var(--mute)}
+.more:hover,.more[aria-expanded=true]{background:var(--raised);color:var(--accent)}
+.job-table .tag-list{margin-top:3px}
+.job-table .job-tag{max-width:100%;overflow:hidden}
+.wait-chip{cursor:help}
+.wait-blocked{color:var(--el-color-danger)}
+.wait-ready{color:var(--green)}
+@container (max-width:1090px){
+  .job-table td,.job-table th{padding-inline:6px}
+  .job-table .status{width:98px}
+  .job-table .id{width:61px}
+  .job-table .started_at{width:126px}
+  .job-table .pool-actions{width:110px}
+}
+@container (max-width:960px){
+  .job-table,.job-table tbody{display:block}
+  .job-table thead{display:none}
+  .job-table tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 16px;padding:14px;border-bottom:1px solid var(--line)}
+  .job-table tr:last-child{border-bottom:none}
+  .job-table tr td[class]{padding:0;border:0;min-width:0;width:auto}
+  .job-table .name{grid-column:1/-1;grid-row:2}
+  .job-table .status{grid-column:2/4}
+  .job-table .pool-actions{grid-column:4}
+  .job-table .server_name,.job-table .activity,.job-table .priority,.job-table .started_at{grid-row:3}
+}
+@container (max-width:560px){
+  .job-table tr{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:12px}
+  .job-table .id{grid-row:1;grid-column:1;align-self:center}
+  .job-table .status{grid-row:1;grid-column:1;align-self:center;margin-left:48px}
+  .job-table .pool-actions{grid-row:1;grid-column:2}
+  .job-table .priority,.job-table .started_at{grid-row:4}
+}
 .status-badge {
   display: inline-block;
   padding: 2px 7px;
@@ -785,69 +908,6 @@ onMounted(() => { load(); loadServers(); loadTags(); loadAdmissionPolicy() })
 /* Tags in table */
 .tag-list { display: flex; flex-wrap: wrap; gap: 3px; }
 .job-tag { cursor: pointer; font-size: 11px !important; padding: 0 6px !important; height: 20px !important; line-height: 20px !important; border: none !important; }
-.no-tags { color: #d1d5db; font-size: 13px; }
-.muted-dash { color: #cbd5e1; }
-
-.wait-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 188px;
-  padding: 4px 8px;
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 850;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  border: 1px solid transparent;
-}
-.wait-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: 0 0 auto;
-  background: currentColor;
-}
-.wait-blocked {
-  background: #fff1f2;
-  border-color: #fecdd3;
-  color: #be123c;
-}
-.wait-waiting,
-.wait-scheduled {
-  background: #fff7ed;
-  border-color: #fed7aa;
-  color: #c2410c;
-}
-.wait-ready {
-  background: #ecfdf5;
-  border-color: #a7f3d0;
-  color: #047857;
-}
-
-.action-row {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex-wrap: wrap;
-}
-.action-row :deep(.el-button) {
-  margin-left: 0 !important;
-  padding: 4px 7px;
-  font-weight: 800;
-}
-.action-row :deep(.el-icon) {
-  margin-right: 3px;
-}
-.action-start {
-  background: #ecfdf5 !important;
-  color: #047857 !important;
-}
-.action-detail {
-  color:var(--accent);
-}
-
 .start-summary {
   display: flex;
   gap: 12px;
@@ -898,6 +958,6 @@ onMounted(() => { load(); loadServers(); loadTags(); loadAdmissionPolicy() })
   .pool-header{align-items:flex-start}.toolbar-right{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}
   .toolbar-right :deep(.el-input),.toolbar-right :deep(.el-select){width:100%!important;min-width:0}
   .toolbar-right>:first-child{grid-column:1/-1}.toolbar-right>:nth-child(3){grid-column:2/-1}
-  .table-card :deep(.el-table-fixed-column--right){position:static!important}
+  .toolbar-right>:nth-child(4){grid-column:1/3}.history-note{grid-column:1/-1;margin-left:0}
 }
 </style>

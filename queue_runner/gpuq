@@ -2487,7 +2487,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="gpuq",
         description="GPU 排队调度器：等待指定 GPU 空闲后，在 screen 中按队列顺序运行任务。",
     )
-    parser.add_argument("--version", action="version", version="gpuq 0.4.0")
+    parser.add_argument("--version", action="version", version="gpuq 0.4.1")
     sub = parser.add_subparsers(dest="action")
 
     init_p = sub.add_parser("init", help="初始化运行目录")

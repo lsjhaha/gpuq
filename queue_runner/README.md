@@ -11,7 +11,7 @@ Use a writable directory on the GPU server. You need Python 3.10+, Bash, GNU Scr
 ```bash
 mkdir -p ~/tools/gpuq
 cd ~/tools/gpuq
-release=https://github.com/lsjhaha/gpuq/releases/download/v0.4.0
+release=https://github.com/lsjhaha/gpuq/releases/download/v0.4.1
 curl -fsSLo gpuq.new "$release/gpuq"
 curl -fsSL "$release/SHA256SUMS" | awk '$2=="gpuq" {print $1 "  gpuq.new"}' | sha256sum -c - &&
   chmod +x gpuq.new && mv -n gpuq.new gpuq
