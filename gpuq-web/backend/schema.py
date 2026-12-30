@@ -2,7 +2,7 @@
 
 from sqlalchemy import inspect, text
 
-from models import db
+from models import db, Job, JobStatus
 
 
 SERVER_COLUMNS = {
@@ -18,6 +18,8 @@ SERVER_COLUMNS = {
 }
 
 JOB_COLUMNS = {
+    "paused": "BOOLEAN NOT NULL DEFAULT 0",
+    "config_revision": "INTEGER NOT NULL DEFAULT 0",
     "placement_mode": "VARCHAR(32) DEFAULT 'pinned'",
     "requested_server": "VARCHAR(128) DEFAULT ''",
     "requested_gpus": "VARCHAR(256) DEFAULT ''",
@@ -84,4 +86,10 @@ def ensure_schema():
         "UPDATE jobs SET requested_gpus=gpus "
         "WHERE placement_mode='pinned' AND (requested_gpus IS NULL OR requested_gpus='')"
     ))
+    # Update only historical paused jobs. Keep their previous timestamp on disk
+    # so a rollback to a scheduler unaware of this column cannot start them.
+    for job in Job.query.filter_by(status=JobStatus.QUEUED, paused=False).filter(
+            Job.scheduled_after.isnot(None), Job.notes.contains("paused=1")):
+        if job.legacy_pause():
+            job.paused = True
     db.session.commit()

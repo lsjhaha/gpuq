@@ -49,16 +49,22 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     bundle.mkdir(exist_ok=False)
     prepare_runtime(out, bundle / "runtime")
-    for path in (WEB / "backend").rglob("*.py"):
-        target = bundle / path.relative_to(WEB)
+    # Package only the code, CLI, compiled web assets and published examples.
+    # A local checkout may also contain state, private hosts and test outputs.
+    files = [
+        "scripts/gpuq-web", "scripts/gpuq_cli.py", "docs/examples/transfer.json",
+        "skills/gpuq-experiments/SKILL.md", "skills/gpuq-experiments/AUTOPILOT.md",
+        "web/dist/index.html",
+    ]
+    for pattern in ("backend/*.py", "backend/api/*.py", "web/dist/assets/*.css", "web/dist/assets/*.js"):
+        files.extend(path.relative_to(WEB) for path in WEB.glob(pattern))
+    for name in files:
+        path = WEB / name
+        if path.resolve() != path:
+            raise SystemExit(f"Symlink not allowed in the desktop payload: {name}")
+        target = bundle / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, target)
-    for source in ("web/dist", "skills", "docs/examples"):
-        shutil.copytree(WEB / source, bundle / source,
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.sqlite*", "*.log", "data", "settings.json"))
-    for source in ("gpuq-web", "gpuq_cli.py"):
-        (bundle / "scripts").mkdir(exist_ok=True)
-        shutil.copyfile(WEB / "scripts" / source, bundle / "scripts" / source)
     for source in ("launcher.py", "gpuq.cmd", "THIRD_PARTY_NOTICES.txt"):
         shutil.copyfile(HERE / source, bundle / source)
     shutil.copyfile(WEB / "LICENSE", bundle / "LICENSE.txt")

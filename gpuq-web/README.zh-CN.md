@@ -18,9 +18,9 @@
 沙箱自带三台模拟服务器和一个在 CPU 上训练的回归示例。准备 Linux 或 WSL2，以及支持 venv 的 Python 3.10 或 3.11。发布包已编译好网页。
 
 ```bash
-curl -fLO https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/gpuq-web-v0.4.1.tar.gz
-tar -xzf gpuq-web-v0.4.1.tar.gz
-cd gpuq-web-v0.4.1
+curl -fLO https://github.com/lsjhaha/gpuq/releases/download/v0.5.0/gpuq-web-v0.5.0.tar.gz
+tar -xzf gpuq-web-v0.5.0.tar.gz
+cd gpuq-web-v0.5.0
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r backend/requirements.txt
@@ -47,6 +47,39 @@ GPUQ_V2_STATE="$(mktemp -d)" GPUQ_V2_PORT=5183 ./start.sh
 
 作业池在前台时每 10 秒刷新一次。页面列出当前筛选条件下的全部运行中、排队中作业，以及最近 50 条历史。纯 CPU 任务显示「仅 CPU」。多卡任务显示分配到的卡中最高的整卡利用率，共卡进程的负载也会计入。没有读数时显示「暂无采样」，实际测到零时显示 `0%`。
 
+## 批量调度
+
+打开「调度流图」，选择「演示」，暂停在第 3 帧并点选 107 号作业。A 服务器给一项训练预留了四张卡。短评测能赶在训练启动前结束，就先用其中两张。拖动时间轴看卡位交接，切到「实时」查看当前队列，切到「回放」查看历史决策。
+
+![二维调度图展示四卡预留和两卡回填](docs/images/schedule-zh.png)
+
+调度器综合考虑机器范围、卡数、显存、连续卡组、队列和共享 I/O 并发限制，启动前复核分配结果。只有外部机制能保证任务在限时内退出时，才用 `--runtime-bound-s` 声明回填时长上限。GPUQ 不会强杀超时作业。
+
+标准安装自带 best-fit 调度器。Linux 和 WSL2 用户还可以安装 OR-Tools，让 CP-SAT 一次比较多个作业的分配方案。下面的命令把依赖放进独立目录，保留原有 TensorBoard 环境。激活虚拟环境后，在启动 GPUQ 前执行。
+
+```bash
+export GPUQ_V2_STATE="${GPUQ_V2_STATE:-$HOME/.local/state/gpuq-v2}"
+python -m pip install --target "$GPUQ_V2_STATE/planner-packages" -r backend/requirements-planner.txt
+```
+
+运行 `./scripts/gpuq-web schedule` 查看当前调度引擎和拟分配方案。Windows 桌面版使用 best-fit。Linux 端在求解器不可用或批次超出预算时自动回退到 best-fit。`normal` 和 `aggressive` 模式独立控制轮询与接卡时机。
+
+打开排队作业，点「核验范围内的路径和环境」，检查工作目录、声明的输入、输出位置和 Conda 环境指纹。只查看缓存里的硬件快照可以用 `./scripts/gpuq-web compat --job JOB_ID --cached`。
+
+![作业需要八张卡，候选机器通过路径核验，当前有三张空卡](docs/images/compat-zh.png)
+
+## 资源分析与恢复
+
+「资源分析」按申请卡数列出等待时间，并显示各台服务器的实测数据。GPU 小时按统计窗口内实际分配的卡数乘以运行时长计算，同卡并发作业分别累计。下图使用模拟历史记录。
+
+![模拟集群一周的利用率、等待时间和调度活动](docs/images/analysis-zh.png)
+
+服务器从服务运行时开始采样。独立的 `operations.sqlite3` 保留 31 天采样和约两万帧调度变化。安装可选求解器后，运行 `python scripts/replay-schedule.py BACKUP.db --days 7` 可以在数据库备份上离线比较 best-fit 和批量规划。回放采用历史作业时长和配置容量，未计入外部负载和迁移耗时。
+
+SSH 断线时，远端实验可能仍在运行。打开「恢复中心」，核实会话、退出记录和已声明的检查点，再决定是否重试。下图展示了几种模拟故障。
+
+![按原因归类的故障记录，可核查会话与检查点](docs/images/recovery-zh.png)
+
 ## 实验清单
 
 再开一个终端，进入刚才启动服务的目录，运行
@@ -68,7 +101,7 @@ export GPUQ_WEB_API_URL=http://127.0.0.1:5182
 
 打开 **实验与结果**，在比较范围选 **vision / toy-v1**，查看 **实验矩阵**。每行对应一个 seed。点开评测格子，可以看到它读取的训练产物。训练格子的步数来自写入 `train/loss` 时的 step，阶段完成后会出现勾号。
 
-![学习率实验的两个 seed，各自对应训练和评测；选中的评测格子展示 checkpoint 来源](docs/images/matrix-zh.png)
+![学习率实验的两个 seed，各自对应训练和评测，选中的评测格子展示 checkpoint 来源](docs/images/matrix-zh.png)
 
 ### 六个数据集的对照实验
 
@@ -95,6 +128,14 @@ export GPUQ_WEB_API_URL=http://127.0.0.1:5182
 下面是沙箱中另一个设置 `lr-0.09-manual-eval`。训练已完成，评测要读取的 `train.metrics` 已就绪。「补此评测」只提交这一项。展开「显示全部」也可以查看其余核对项。
 
 ![评测对账中一项待补的手动评测，以及它实际读取的训练产物](docs/images/audit-zh.png)
+
+## 实验自动化
+
+[完整清单示例](skills/gpuq-experiments/AUTOPILOT.md)展示了训练、评测和复核的关联。已有清单保留原行为，新实验用顶层 `autopilot` 显式开启规则。
+
+- 先写完检查点，原子重命名，再创建同名的 `.ready` 标记。发布后保持文件不变。设为 `when: checkpoint` 的评测可以在训练期间启动。
+- `condition` 让后续阶段按指标决定是否运行。`max_in_flight` 限制并发，`pause_after_failures` 在同类失败累计达到阈值后暂停放行新分支。
+- 有限重试要写明退出码和次数。失联作业不会自动重跑。排除故障后用 `./scripts/gpuq-web resume-run RUN_ID` 恢复放行。
 
 ## TensorBoard
 
@@ -168,6 +209,20 @@ GPUQ Web 供单人使用，监听本机回环地址。API 以当前用户的 SSH
 在 Linux 或 WSL2 中运行一次 `./scripts/install-agent`。安装脚本把 CLI 链接到 `~/.local/bin/gpuq-web`，把 Skill 链接到 `~/.codex/skills/gpuq-experiments` 和 `~/.agents/skills/gpuq-experiments`。自定义了 `CODEX_HOME` 时，第一份 Skill 会跟随该目录。将 `~/.local/bin` 加入 `PATH`，保留安装目录供这些链接使用。
 
 其他客户端可从 `/.well-known/gpuq.json` 发现服务。执行 `gpuq-web capabilities` 确认沙箱或 SSH 模式，`gpuq-web quickstart` 查看当前实例的用法，`gpuq-web guide --local` 离线阅读指南。Agent 频繁轮询时，传入上次返回的版本号 `gpuq-web progress RUN_ID --since REV`，进度未变时只返回简短提示。
+
+提交单个作业可加 `submit --key KEY --queue PROJECT --agent NAME`，网络超时后先用 `job-lookup KEY` 查回执。成组实验用 `run FILE --key KEY` 和 `lookup KEY`。已有独立调度器的实验，每个格子保留一个提交方。
+
+`changes` 返回集群事件游标。把下面的 `N` 换成返回的 revision，就能按项目和状态增量跟踪。单次实验进度使用独立的 revision。
+
+```bash
+./scripts/gpuq-web changes
+./scripts/gpuq-web watch --since N --project vision --events failed,lost,completed
+./scripts/gpuq-web usage --days 7
+./scripts/gpuq-web recovery
+./scripts/gpuq-web guide --topic autopilot
+```
+
+外部结果的旧快照可以从数据库一致性备份中导出。执行 `python scripts/archive-snapshots.py BACKUP.db history.jsonl.gz`，再用 `python scripts/archive-snapshots.py --verify history.jsonl.gz` 核验。导出保留全部数据库记录，TensorBoard 文件需要单独备份。
 
 ## 测试与许可证
 

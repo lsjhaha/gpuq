@@ -50,3 +50,4 @@ html:lang(en){--gpu-status-width:88px;--gpu-util-width:50px}
 @media(max-width:400px){html:lang(en){--gpu-status-width:72px;--gpu-util-width:46px}}
 .exp-head.board-heading{margin-bottom:8px}
 .exp-head.board-heading h1{font-size:clamp(20px,2vw,25px)}
+@media(min-width:721px){.shell nav{min-height:0;overflow-y:auto;scrollbar-width:thin}.shell .env{flex-shrink:0}}

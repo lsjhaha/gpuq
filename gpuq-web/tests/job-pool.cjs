@@ -54,6 +54,9 @@ async function main(){
           const result=[]
           for(const a of t.querySelectorAll('.action-row a,.more')){if(a.offsetHeight>29) result.push('wrapped action')}
           if(bounds.right>innerWidth+1||t.parentElement.scrollWidth>t.parentElement.clientWidth+1)result.push('table')
+          for (const badge of t.querySelectorAll('.status-badge')) {
+            if(badge.textContent.trim()==='Completed' && badge.getBoundingClientRect().height>29)result.push('split status')
+          }
           for(const td of t.querySelectorAll('th,td')){
             if(td.scrollWidth>td.clientWidth+1)result.push(td.className)
             if(td.getBoundingClientRect().right>bounds.right+1)result.push('outside '+td.className)

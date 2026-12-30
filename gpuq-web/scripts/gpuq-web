@@ -26,11 +26,40 @@ os.environ["GPUQ_V2_URL"] = endpoint
 
 parser = argparse.ArgumentParser(description="GPUQ experiments. Use guide for authoring and capabilities for instance mode.")
 sub = parser.add_subparsers(dest="op", required=True)
-for op in ("guide","capabilities","example","groups","status","runs","ledger","plan","run","import",
-           "queue","quickstart","audit","result","progress","retry-stage","evaluate","lookup","explain"):
+operations=("watch","changes","usage","recovery","inspect","compat","resume-run","job-lookup")
+for op in (*operations,"guide","capabilities","example","groups","status","runs","ledger","plan","run","import",
+           "queue","schedule","quickstart","audit","result","progress","retry-stage","evaluate","lookup","explain"):
     cmd = sub.add_parser(op)
     if op != "guide":
         cmd.add_argument("--json", action="store_true", help="machine-readable output")
+    if op in ("watch","changes"):
+        cmd.add_argument("--since",type=int)
+        cmd.add_argument("--project")
+        cmd.add_argument("--events",help="comma-separated states")
+        if op=="watch":
+            cmd.add_argument("--interval",type=int,default=10)
+            cmd.add_argument("--once",action="store_true",help="exit on first matching batch")
+    if op=="usage":
+        cmd.add_argument("--days",type=int,choices=(1,7,30),default=7)
+    if op in ("resume-run","inspect"):
+        cmd.add_argument("id",type=int)
+    if op=="job-lookup":
+        cmd.add_argument("key")
+    if op=="compat":
+        source=cmd.add_mutually_exclusive_group(required=True)
+        source.add_argument("--job",type=int)
+        source.add_argument("--cwd")
+        cmd.add_argument("--path",action="append",default=[],help="required dataset or checkpoint")
+        cmd.add_argument("--output")
+        cmd.add_argument("--gpu-count",type=int,default=1)
+        cmd.add_argument("--gpu-type",default="")
+        cmd.add_argument("--min-memory-mb",type=int,default=0)
+        cmd.add_argument("--servers",default="")
+        cmd.add_argument("--exclude",default="")
+        cmd.add_argument("--conda-env")
+        cmd.add_argument("--conda-source-server")
+        cmd.add_argument("--contiguous",action="store_true")
+        cmd.add_argument("--cached",action="store_true",help="skip remote path and environment probes")
     if op in ("plan","run","import"):
         cmd.add_argument("file", type=Path)
         if op != "plan":
@@ -55,8 +84,10 @@ for op in ("guide","capabilities","example","groups","status","runs","ledger","p
     if op == "guide":
         cmd.add_argument("--local", action="store_true", help="read the bundled experiment skill offline")
 
+        cmd.add_argument("--topic",choices=("autopilot",))
+
 if args == ["--version"]:
-    print("gpuq-web 0.4.1")
+    print("gpuq-web 0.5.0")
     sys.exit()
 if not args or args[0] in ("--help","-h","help"):
     parser.print_help()
@@ -79,12 +110,55 @@ if a.op == "progress" and a.interval < 1:
     parser.error("interval must be positive")
 if hasattr(a, "id") and a.id <= 0:
     parser.error("ID must be positive")
+if a.op in operations:
+    from gpuq_cli import Client,print_json
+    client=Client(endpoint)
+    base="/api/v2/ops/"
+    try:
+        if a.op in ("watch","changes"):
+            cursor=a.since
+            while True:
+                params={k:v for k,v in dict(since=cursor,project=a.project,events=a.events).items() if v is not None}
+                data=client.get(base+"changes",params)
+                if a.op=="changes" or data["events"] or cursor is None:
+                    print_json(data)
+                    sys.stdout.flush()
+                cursor=data["revision"]
+                if a.op=="changes" or (a.once and data["events"]):break
+                if not data["more"]:time.sleep(max(2,a.interval))
+        elif a.op=="compat":
+            payload=dict(job_id=a.job) if a.job else dict(cwd=a.cwd,gpu_count=a.gpu_count,gpu_type=a.gpu_type,
+                allowed_servers=a.servers,excluded_servers=a.exclude,require_contiguous=a.contiguous,
+                min_gpu_memory_mb=a.min_memory_mb,conda_env=a.conda_env,conda_source_server=a.conda_source_server,output=a.output)
+            result=client.post(base+"compatibility",dict(payload,probe=not a.cached,paths=a.path))
+            if a.json:print_json(result)
+            else:
+                for row in result["servers"]:print(row["server"],"free="+str(len(row["free"])),row["reason"])
+                print("compatible="+(",".join(result["compatible"]) or "-"),"ready="+(",".join(result["ready"]) or "-"))
+                if result["unknown"]:print("unknown="+",".join(result["unknown"]))
+        elif a.op=="inspect":print_json(client.get(base+f"jobs/{a.id}/inspect"))
+        elif a.op=="resume-run":print_json(client.post(f"/api/v2/runs/{a.id}/resume"))
+        elif a.op=="job-lookup":
+            row=client.get("/api/jobs/by-key",{"key":a.key})
+            print_json(row if a.json else {k:row.get(k) for k in ("id","name","status","paused")})
+        else:
+            data=client.get(base+("summary" if a.op=="usage" else "recovery"),{"days":a.days} if a.op=="usage" else None)
+            if not a.json:
+                data.pop("samples",None)
+                data.pop("items",None)
+                for group in ("projects","experiments","agents"):
+                    if group in data:data[group]=data[group][:10]
+            print_json(data)
+    except KeyboardInterrupt:sys.exit(130)
+    except RuntimeError as exc:sys.exit(str(exc))
+    sys.exit()
 guide = Path(__file__).resolve().parents[1] / "skills/gpuq-experiments/SKILL.md"
+if a.op=="guide" and a.topic:guide=guide.with_name("AUTOPILOT.md")
 if a.op == "guide" and a.local:
     print(guide.read_text(), end="")
     sys.exit()
 route = {"guide":"agent-guide", "run":"runs","plan":"plans/preview"}.get(a.op,a.op)
-params = {}
+params = {"topic":a.topic} if a.op=="guide" and a.topic else {}
 body = None
 headers = {"Accept":"text/markdown" if a.op=="guide" else "application/json"}
 if a.op in ("plan","import","run"):
@@ -189,6 +263,12 @@ try:
     with urllib.request.urlopen(req,timeout=30) as response:
         if a.op == "ledger" and a.current:
             print(json.dumps(current_experiments(json.load(response)), ensure_ascii=False, separators=(',',':')))
+        elif a.op=="schedule" and not a.json:
+            data=json.load(response)
+            print(data["mode"],data["engine"],data.get("at",""),"queued",data.get("queued",0))
+            for j in data.get("jobs",[]):
+                print("#"+str(j["id"]),j["action"],j["server"] or "-",j["gpus"],
+                      "eta_s",j["eta_s"],"runtime_s",j["duration_s"],j["reason"])
         elif a.op == "progress":
             print(json.dumps(json.load(response),ensure_ascii=False,separators=(',',':')))
         else:

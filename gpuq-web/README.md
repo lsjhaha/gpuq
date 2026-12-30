@@ -18,9 +18,9 @@ Paste this into an agent with terminal access to try the [sandbox deployment](DE
 The sandbox includes three simulated servers and a regression example that trains on the CPU. On Linux or WSL2, install Python 3.10 or 3.11 with venv support. The release archive includes the built web interface.
 
 ```bash
-curl -fLO https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/gpuq-web-v0.4.1.tar.gz
-tar -xzf gpuq-web-v0.4.1.tar.gz
-cd gpuq-web-v0.4.1
+curl -fLO https://github.com/lsjhaha/gpuq/releases/download/v0.5.0/gpuq-web-v0.5.0.tar.gz
+tar -xzf gpuq-web-v0.5.0.tar.gz
+cd gpuq-web-v0.5.0
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r backend/requirements.txt
@@ -46,6 +46,39 @@ Expand **Queue diagnostics** in **Job queue**. Here `train-8gpu` is restricted t
 ![Queue diagnostics with eligible host, available cards and the reason the job is waiting](docs/images/queue-en.png)
 
 The queue refreshes every ten seconds while the tab is visible. It includes every matching active job and the latest 50 historical records. CPU jobs show **CPU only**. The percentage is the highest utilization across the assigned cards, including other processes sharing those cards. **No sample yet** is distinct from a measured `0%`.
+
+## Batch planning
+
+Open **Schedule flow**. In **Demo**, pause at frame 3 and select job 107. A four-GPU job has a reservation on host A. The shorter job can use two of those GPUs until then. Drag the timeline to follow the handoff. Switch to **Live** to see your queue or **Replay** for saved decisions.
+
+![Two-dimensional planning view with four reserved cards and two used for backfill](docs/images/schedule-en.png)
+
+The scheduler considers the eligible machines, GPU count, memory, contiguous-card requests, queue limits and shared I/O limits. It checks the assignment again before launch. For backfill, set `--runtime-bound-s` only when an external limit guarantees the job will finish in time. GPUQ does not kill an overrun.
+
+The built-in best-fit scheduler works with the standard installation. On Linux or WSL2, install the optional OR-Tools worker to compare several jobs in one CP-SAT solve. Keep its dependencies in a separate directory so they do not change the TensorBoard environment. Run this in the activated environment before starting GPUQ.
+
+```bash
+export GPUQ_V2_STATE="${GPUQ_V2_STATE:-$HOME/.local/state/gpuq-v2}"
+python -m pip install --target "$GPUQ_V2_STATE/planner-packages" -r backend/requirements-planner.txt
+```
+
+Use `./scripts/gpuq-web schedule` to see the current engine and proposed placements. Windows Desktop uses best fit. Linux falls back to best fit when the worker is unavailable or a batch exceeds its limits. The `normal` and `aggressive` modes control polling and handoff timing separately.
+
+Open a queued job and choose **Check paths and environments**. The check covers the declared inputs, workspace, output location and relevant Conda fingerprint. Use `./scripts/gpuq-web compat --job JOB_ID --cached` for a hardware-only check.
+
+![The requested host passes path checks and lacks five of the eight GPUs needed](docs/images/compat-en.png)
+
+## Usage and recovery
+
+**Usage** shows allocated GPU hours, queue waits by request size and samples for each host. GPU hours count the cards assigned to a job times its runtime within the selected window. Concurrent jobs on the same card each accrue time. This example uses simulated history.
+
+![One week of simulated utilization and wait times](docs/images/analysis-en.png)
+
+Host samples start when the service runs. The separate `operations.sqlite3` keeps up to 31 days of samples and about 20,000 distinct scheduling frames. To compare best fit and batch planning offline, run `python scripts/replay-schedule.py BACKUP.db --days 7` with the optional worker. The simulation uses recorded durations and configured capacity. It omits external load and migration delays.
+
+In **Recovery**, inspect the session, exit receipt and declared checkpoints before retrying. If an SSH connection drops, leave its work in place until you can account for the process. The example below uses synthetic failures.
+
+![Failures grouped by cause, with actions for inspecting sessions and checkpoints](docs/images/recovery-en.png)
 
 ## Experiment manifests
 
@@ -95,6 +128,14 @@ To hold evaluations for later, set `stages.evaluate.when` to `manual` before sub
 In this separate sandbox run, `lr-0.09-manual-eval` has finished training. The evaluation input `train.metrics` is ready. **Run evaluation** submits that stage. Select **Show all** to inspect the other checks.
 
 ![Evaluation audit showing a completed training stage, its ready input and the action for its outstanding evaluation](docs/images/audit-en.png)
+
+## Experiment automation
+
+The [automation guide](skills/gpuq-experiments/AUTOPILOT.md) includes a complete training, evaluation and review example. Existing manifests keep their original behavior. Add `autopilot` to opt in.
+
+- Publish an immutable checkpoint and then its `.ready` marker. An evaluation with `when: checkpoint` can start while training continues.
+- A `condition` can gate the next stage on a metric. Use `max_in_flight` to limit concurrent work and `pause_after_failures` to stop releasing new branches after repeated failures.
+- Retries require an explicit list of exit codes and a limit. GPUQ leaves lost jobs alone. Review the cause before running `./scripts/gpuq-web resume-run RUN_ID`.
 
 ## TensorBoard
 
@@ -168,6 +209,20 @@ The [experiment skill](skills/gpuq-experiments/SKILL.md) walks a new agent throu
 On Linux or WSL2, run `./scripts/install-agent` once. It links the CLI to `~/.local/bin/gpuq-web` and the skill to both `~/.codex/skills/gpuq-experiments` and `~/.agents/skills/gpuq-experiments`. A custom `CODEX_HOME` overrides the first skill location. Keep the GPUQ directory in place and add `~/.local/bin` to `PATH`.
 
 Other clients can discover the service at `/.well-known/gpuq.json`. Check the instance mode with `gpuq-web capabilities`, read the live instructions with `gpuq-web quickstart` or open the bundled guide with `gpuq-web guide --local`. For repeated checks, pass the previous revision to `gpuq-web progress RUN_ID --since REV` for a short response when nothing has changed.
+
+Use `submit --key KEY --queue PROJECT --agent NAME` for single commands. After a timeout, run `job-lookup KEY` before submitting again. For a sweep, use `run FILE --key KEY` and `lookup KEY`. Keep one submitter per cell when another scheduler owns a campaign.
+
+`changes` returns a fleet cursor. Replace `N` with that revision to follow only matching events. Run-level progress uses its own revision.
+
+```bash
+./scripts/gpuq-web changes
+./scripts/gpuq-web watch --since N --project vision --events failed,lost,completed
+./scripts/gpuq-web usage --days 7
+./scripts/gpuq-web recovery
+./scripts/gpuq-web guide --topic autopilot
+```
+
+To export older external snapshots, run `python scripts/archive-snapshots.py BACKUP.db history.jsonl.gz` on a consistent database backup. Verify with `python scripts/archive-snapshots.py --verify history.jsonl.gz`. The export keeps all database rows in place. Back up TensorBoard files separately.
 
 ## Tests and license
 

@@ -94,7 +94,7 @@
           <el-input v-model="form.name" :placeholder="uiText('e.g. gpu-server-1')" />
         </el-form-item>
         <el-form-item :label="uiText('Host')" required>
-          <el-input v-model="form.host" :placeholder="uiText('e.g. 192.168.1.100')" />
+          <el-input v-model="form.host" :placeholder="uiText('e.g. 192.0.2.10')" />
         </el-form-item>
         <el-form-item :label="uiText('Port')">
           <el-input-number v-model="form.port" :min="1" :max="65535" />

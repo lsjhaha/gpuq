@@ -1,100 +1,121 @@
 # GPUQ
 
-**实验室的多台 GPU 服务器，共用一个队列。** 通过网页、命令行或 AI Agent 提交任务，GPUQ 会在你指定的服务器之间自动选卡调度。实验矩阵里一眼就能看出哪些任务还在排队、哪些模型训完了还没评测。点开内嵌的 TensorBoard，就能对比不同 checkpoint 的表现。
+**GPUQ 把实验室的多台 GPU 服务器放进同一个作业池。** 你指定哪些机器能跑，GPUQ 自动选机排卡。通过网页、命令行或 AI Agent 提交实验，在一张矩阵里跟踪训练和评测，点开内嵌的 TensorBoard 就能对比各个检查点的表现。
 
-**One GPU queue for your lab’s servers.** Submit jobs through the web, the CLI or an AI agent. GPUQ finds free GPUs across the servers you choose. See what’s queued, training or awaiting evaluation in a live matrix, then compare checkpoints in TensorBoard.
+**GPUQ gives your lab’s GPU servers one shared job queue.** Pick the machines a run can use and submit it from the web, a terminal or a coding agent. GPUQ finds the cards, tracks training and evaluation in a live matrix, and opens the matching TensorBoard curves right beside the results.
 
-[English](README.md) · **简体中文** · [下载 GPUQ Web](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/gpuq-web-v0.4.1.tar.gz) · [使用指南](gpuq-web/README.zh-CN.md) · [下载 Windows 版](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/GPUQ-Desktop-0.4.1-x64.exe) · [单机 CLI](queue_runner/README.zh-CN.md)
+[English](README.md) · **简体中文** · [下载 v0.5.0](https://github.com/lsjhaha/gpuq/releases/tag/v0.5.0) · [安装指南](gpuq-web/README.zh-CN.md#本地安装) · [Agent 技能](gpuq-web/skills/gpuq-experiments/SKILL.md)
 
-昨晚提交了 **6 个数据集 × 4 种微调方法**，早上已有 18 组跑完。剩下 6 组的进度都在这张表里。
+## 昨晚挂的实验，跑到哪儿了？
+
+6 个数据集，4 种微调方法，一共 24 组实验。早上打开 GPUQ，**18 组已经跑完**。剩下 6 组也能一眼看清。Food-101 的全量微调报错了，SUN397 还有两组在排队，另外三组分别跑到了第 23、17、8 个 epoch。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="gpuq-web/docs/images/transfer-dark-zh.png">
-  <img src="gpuq-web/docs/images/transfer-zh.png" alt="6 个数据集与 4 种微调方法的实验矩阵，18 组完成、3 组运行中、2 组排队、1 组失败">
+  <img src="gpuq-web/docs/images/transfer-zh.png" alt="六个数据集与四种微调方法组成的实验矩阵，标出了已完成、运行中、排队和失败的分支">
 </picture>
 
-点开[示例矩阵](gpuq-web/docs/examples/transfer.json)里的 **Food-101 × Full fine-tune**，能看到失败原因是显存不足。SUN397 还有两组在排队。前三个数据集已经跑齐，可以导出 CSV 整理结果。
-
-GPUQ 通过你的 SSH 账号连接实验室的 Linux 服务器。实验矩阵沿用项目里的数据集名和方法名，点开评测结果就能追溯到实际使用的 checkpoint。
+点一个格子就能看对应的作业和输入。下午补交一批新设置，沿用实验名和矩阵维度，表格会自动扩展。没安排过的组合留空。写论文时，整张表可以直接导出 CSV。
 
 ## 让 Agent 一句话部署
 
-在 Linux 或 WSL2 上，把下面这句话发给能操作终端的 Codex、Claude Code 或其他 agent。
+在 Linux 或 WSL2 上，把这句话交给能使用终端的 Agent。
 
-> 请按 https://github.com/lsjhaha/gpuq 仓库里的 gpuq-web/DEPLOY.md 在本机部署 GPUQ Web 沙箱，确认示例矩阵显示已完成 18/24 后，把访问地址发给我。
+> 请按照 https://github.com/lsjhaha/gpuq 的 gpuq-web/DEPLOY.md 在本机部署 GPUQ 沙箱，确认实验矩阵显示 24 组中已完成 18 组，然后把访问地址给我。
 
-沙箱内置三台模拟服务器和一个能在 CPU 上跑的训练示例。上图来自一份模拟进度报告，导入时不会占用 GPU。[手动安装](gpuq-web/README.zh-CN.md#本地安装) · [接入自己的服务器](gpuq-web/README.zh-CN.md#接入自己的服务器)
+[沙箱](gpuq-web/DEPLOY.md)只需要 CPU，内置三台模拟服务器和一个可以实际训练的小型回归实验。上面的表格来自[迁移学习示例](gpuq-web/docs/examples/transfer.json)。文中的服务器、作业和资源使用记录均为演示数据。
 
-## 把实验安排直接交给 Agent
+[Linux 和 WSL2 安装](gpuq-web/README.zh-CN.md#本地安装) · [Windows x64 安装](docs/windows.zh-CN.md) · [通过 SSH 接入实验室服务器](gpuq-web/README.zh-CN.md#接入自己的服务器)
 
-> 把这四种微调方法在六个数据集上都跑一遍，只用 atlas-01 和 cedar-02。先让我看一下计划，确认后再提交，用 GPUQ 跟踪进度。
+## 还剩四张卡，先跑哪个任务？
 
-换一个新会话，Agent 也能从仓库里的 [AGENTS.md](AGENTS.md) 找到 [GPUQ 实验 Skill](gpuq-web/skills/gpuq-experiments/SKILL.md)。里面写清了怎么沿用工程里的配置名、把数据集和方法排成矩阵、用 TensorBoard 记录指标，以及评测该读哪个训练阶段的 checkpoint。
+一项训练要在同一台机器上凑齐四张卡，一项短评测只要两张卡，两分钟就能结束。下图中，GPUQ 为训练预留四张卡，先把短评测放进这段空当。选中作业，就能看到它能去哪台机器、会用哪几张卡，以及这次安排的依据。
 
-想让 Agent 在其他科研项目里也能用这套流程，在 **GPUQ Web 目录**运行一次 `./scripts/install-agent`，就能把 CLI 和 Skill 链接到当前用户目录。其他客户端可以执行 `gpuq-web guide` 阅读指南，或通过 `/.well-known/gpuq.json` 查找服务入口。[配置 Agent](gpuq-web/README.zh-CN.md#cli-与-agent)
+![三维调度流图。A 服务器上两张紫色卡正在预留窗口内回填短评测](gpuq-web/docs/images/flow-zh.png)
 
-## 几台服务器，共用一个队列
+打开 **调度流图 → 演示**，拖动时间轴逐步查看这次分配。切到「二维」看具体卡号，点「体验 100 台」试试缩放、旋转和搜索。切到「回放」就能查看自己集群的历史调度记录。
 
-常用的服务器还排着十几个作业，隔壁机器却空着卡。提交作业时把两台都列入允许范围，GPUQ 会逐台检查卡型、可用显存和卡数，找到符合条件的机器就启动作业。
+<details>
+<summary>展开查看二维分配图和百机集群演示</summary>
 
-![三台服务器的 GPU 卡位、显存、利用率和进程](gpuq-web/docs/images/fleet-zh.png)
+![二维视图中，107 号作业使用 A 服务器的 4、5 号卡，106 号作业等待四卡同时可用](gpuq-web/docs/images/schedule-zh.png)
 
-看 `atlas-01` 的 0 号卡。绿色标签能点进 GPUQ 作业，灰色标签是另一位用户共卡运行的进程。
+![包含一百台模拟服务器的三维调度流图](gpuq-web/docs/images/scale-zh.png)
 
-**集群里明明有空卡，八卡作业怎么还没启动？** 打开「排队诊断」，这次作业只允许在 `atlas-01` 上跑，而这台机器现在只有 3 张空卡。
+</details>
 
-![八卡作业的排队原因、允许使用的服务器和当前可用卡数](gpuq-web/docs/images/queue-zh.png)
+提交时可以限定允许使用的服务器。GPUQ 在候选机器里检查卡型、显存、可用卡组、路径和环境。总览里，0 号卡上绿色的进程属于 GPUQ 作业，灰色的是同卡运行的其他进程。
 
-## 跨服务器迁移 Conda 环境
+![三台模拟服务器的卡位、显存、利用率和同卡进程](gpuq-web/docs/images/fleet-zh.png)
 
-`cedar-02` 刚空出几张卡，调通的 `vision` 环境还在 `atlas-01` 上。打开 **Conda**，选好源服务器和目标服务器，填入要验证的模块 `torch`。GPUQ 会把环境打包到共享目录，在目标机核对校验值、还原环境，再实际导入 PyTorch。
+<details>
+<summary>明明有空卡，作业为什么还在等？空闲的机器缺 Conda 环境怎么办？</summary>
 
-![从 atlas-01 向 cedar-02 迁移 vision 环境，并在目标机验证 torch 导入](gpuq-web/docs/images/conda-zh.png)
+这个八卡作业只允许在 `atlas-01` 上运行。机器上有三张空卡，还得等。打开作业详情就能逐台核验，原来的选机范围保持不变。
 
-批量实验可以在清单里指定 `conda_source_server`，把 `conda_policy` 设为 `auto_migrate`。即使两台机器上都建了名叫 `vision` 的环境，GPUQ 也会先比对环境指纹，再决定能否直接复用。[共享目录、迁移命令与清单示例](gpuq-web/README.zh-CN.md#conda-环境)
+![作业池列出运行、等待、暂停和历史作业，并解释八卡作业的等待原因](gpuq-web/docs/images/queue-zh.png)
 
-## 从实验设计到补评测
+![调度诊断逐台列出匹配数、空闲卡号、最长连续卡组和检查结果](gpuq-web/docs/images/compat-zh.png)
 
-用数据集做行、方法做列，多个随机种子可以切换查看。后续追加实验，沿用原来的实验名和矩阵维度，新组合就会出现在同一张表里。重复跑过的组合可以分开查看。
+如果另一台服务器缺少同样的环境，打开 **Conda**，选择来源和目标机器。GPUQ 打包原环境，经共享目录传输，核对校验和，再在目标机器上测试导入指定的包。[跨服务器迁移 Conda 环境](gpuq-web/README.zh-CN.md#conda-环境)
 
-**提交前，先看实验会展开成多少个作业。** 这里有两个 seed，每个各跑一次训练和评测。预演时就能核对候选服务器，以及每次评测要读的模型。
+![把 vision 环境从 atlas-01 迁到 cedar-02，并在目标机器上验证 torch](gpuq-web/docs/images/conda-zh.png)
 
-<img src="gpuq-web/docs/images/plan-zh.png" width="684" alt="实验预演显示两个 seed、四个阶段和评测依赖的训练产物">
+</details>
 
-**训练中，直接看每个格子的进度。** 可以读取 TensorBoard 里已有的 step、epoch 或百分比。点开评测格子，就能看到输入的模型来自 `train.checkpoint`。
+## 这次评测读的是哪个检查点？
 
-![实验矩阵与选中评测格子的 checkpoint 来源](gpuq-web/docs/images/matrix-zh.png)
+沿用项目里的实验名、配置路径和 TensorBoard 标签。评测清单写明要读哪个训练阶段的产物。点开下面第一个 seed 的评测格子，可以看到对应的训练阶段和实际传给评测脚本的文件。
 
-**训练跑完，检查哪些分数还没出。** 想把评测留到以后做，可以在提交时设为手动。等 checkpoint 就绪，在「评测对账」里选中缺的那一项，单独启动评测，训练结果继续复用。
+![评测输入来自同一 seed 的训练阶段，格子下方显示输入来源与产物路径](gpuq-web/docs/images/matrix-zh.png)
 
-![评测对账里已就绪的输入和待补跑的评测](gpuq-web/docs/images/audit-zh.png)
+上周训练跑完了，今天才写好评测脚本？打开 **评测对账**，找出已经有检查点、还没有分数的分支。可以单独补一项，也可以一次放行所有已就绪的评测。
 
-[提交第一组实验](gpuq-web/README.zh-CN.md#实验清单) · [补跑评测](gpuq-web/README.zh-CN.md#评测对账)
+![评测对账列出一个输入已就绪、等待手动评测的分支](gpuq-web/docs/images/audit-zh.png)
 
-## 在实验页里看 TensorBoard
+也可以[配置实验自动化](gpuq-web/README.zh-CN.md#实验自动化)，让训练一写完指定的检查点就启动评测，分数达标再跑下一阶段，或者在同类错误累计到阈值时暂缓后续分支。这些规则都由实验清单显式开启。
 
-选好「比较范围」和「实验」，点 **TensorBoard** 就能看原生曲线。切回实验矩阵时，选中的实验会保留。GPUQ 把常用控件收进紧凑的工具栏，给运行列表和两张并排的图留出空间。点 **展开视图** 可以放大看细节。
+## 在实验页里对比 TensorBoard 曲线
 
-![GPUQ 实验页内嵌 TensorBoard，左侧是运行列表，右侧并排展示训练损失与评测 RMSE](gpuq-web/docs/images/curves-zh.png)
+GPUQ 内嵌原生 TensorBoard。选好实验范围，把训练损失和评测 RMSE 固定在一起，就能对照同一步的读数。左右两张图里，同一种颜色代表同一个学习率。
 
-左图是训练损失，右图是 13 个 checkpoint 在留出数据上的 RMSE。两张图用同一种颜色跟踪同一个学习率。看第 59 步，粉色曲线对应的 `lr=0.14` 误差最低，RMSE 为 **0.0082**。
+![完整的 GPUQ 实验页和内嵌 TensorBoard，包含实验选择器、运行列表、训练损失和评测 RMSE 两张图](gpuq-web/docs/images/curves-zh.png)
 
-训练和评测沿用框架自带的 TensorBoard writer，日志写到 `TENSORBOARD_LOG_DIR`。GPUQ 直接读取标准 event 文件，浏览器里也不用另开一个页面。[复现这组对比](gpuq-web/README.zh-CN.md#tensorboard)
+示例固定了随机种子，分别用 0.04、0.08、0.14 三个学习率训练。第 59 步的验证集 RMSE 分别是 **0.3577、0.0735、0.0082**。[复现这组对比](gpuq-web/README.zh-CN.md#tensorboard)
 
-## 在终端里提交和跟踪实验
+## GPU 时间花在哪儿了？
 
-网页、命令行和 agent 共用同一份实验记录。在 GPUQ Web 目录里运行下面三行，生成清单、预演、提交。用同一个 key 重试相同的提交，会返回原来的实验记录。
+**资源分析**把 GPUQ 占用、外部作业和空闲卡位分开统计。按申请卡数看等待时间的中位数和 P95，按项目、实验或 Agent 汇总 GPU 小时。
+
+![模拟集群七天的 GPU 利用率热力图、不同卡数的等待时间与调度统计](gpuq-web/docs/images/analysis-zh.png)
+
+**恢复中心**把故障按原因归类，也会列出断线的服务器。SSH 断开后训练可能仍在继续。重试前可以先核查远端会话、退出记录和已声明的检查点。
+
+![恢复中心分别展示显存不足、输入文件缺失、环境缺包等错误](gpuq-web/docs/images/recovery-zh.png)
+
+## 在终端里操作，或交给 Agent
+
+沙箱启动后，在 GPUQ Web 目录里用下面的命令预演并提交双种子实验。
 
 ```bash
+export GPUQ_WEB_API_URL=http://127.0.0.1:5182
 ./scripts/gpuq-web example > experiment.json
 ./scripts/gpuq-web plan experiment.json
 ./scripts/gpuq-web run experiment.json --key demo/learning-rate/v1
 ```
 
-提交后，用 `./scripts/gpuq-web progress 42 --watch` 跟踪进度，把 42 换成回执里的运行编号。[配置 CLI 和 agent](gpuq-web/README.zh-CN.md#cli-与-agent)
+把返回的编号代入 `./scripts/gpuq-web progress RUN_ID --watch`，终端只在进度变化时输出。碰到网络中断，沿用原来的提交键和参数，就能取回之前的回执。
 
-## 下载与许可
+第一次接触 GPUQ 的 Agent 可以从 [AGENTS.md](AGENTS.md) 找到[实验技能](gpuq-web/skills/gpuq-experiments/SKILL.md)，按项目命名、组织矩阵、记录 TensorBoard 指标并关联检查点。在 GPUQ Web 目录运行一次 `./scripts/install-agent`，便可在其他项目里复用 CLI 和技能。其他客户端也能执行 `gpuq-web guide`，或从 `/.well-known/gpuq.json` 发现接口。[Agent 接入与增量监控](gpuq-web/README.zh-CN.md#cli-与-agent)
 
-- **[GPUQ Web · Linux / WSL2](https://github.com/lsjhaha/gpuq/releases/tag/v0.4.1)** 内含编译好的网页，首次打开默认英文。点左侧栏日夜模式下方的 **English**，选择 **简体中文**。[MIT 许可证](gpuq-web/LICENSE)
-- **[GPUQ Desktop · Windows x64](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/GPUQ-Desktop-0.4.1-x64.exe)** 内置同一套网页、调度器、TensorBoard 和命令行。双击桌面图标体验沙箱，连接实验室服务器请打开开始菜单里的 **GPUQ SSH**。[安装与升级](docs/windows.zh-CN.md)
-- **[单机 gpuq · Linux](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/gpuq)** 适合只在一台机器上排队的用户。通过 SSH 登录后，直接在终端预览任务、查看队列和诊断等待原因。[单机使用指南](queue_runner/README.zh-CN.md)
+## 下载
+
+| 版本 | 使用方式 |
+| --- | --- |
+| [GPUQ Web · Linux 和 WSL2](https://github.com/lsjhaha/gpuq/releases/download/v0.5.0/gpuq-web-v0.5.0.tar.gz) | 已编译的网页、CLI、TensorBoard 和[可选的 CP-SAT 调度器](gpuq-web/README.zh-CN.md#批量调度)。[MIT 许可证](gpuq-web/LICENSE) |
+| [GPUQ Desktop · Windows x64](https://github.com/lsjhaha/gpuq/releases/download/v0.5.0/GPUQ-Desktop-0.5.0-x64.exe) | 安装包内置 Python 和基础调度器。[安装与升级](docs/windows.zh-CN.md) |
+| [单机 gpuq · Linux](https://github.com/lsjhaha/gpuq/releases/download/v0.5.0/gpuq) | 在一台机器上直接用终端排队。[命令说明](queue_runner/README.zh-CN.md) |
+
+[SHA-256 校验文件](https://github.com/lsjhaha/gpuq/releases/download/v0.5.0/SHA256SUMS) · [发布说明](https://github.com/lsjhaha/gpuq/releases/tag/v0.5.0)
+
+界面默认英文。在侧栏日夜模式按钮下方选择 **简体中文**，GPUQ 和内嵌的 TensorBoard 会一起切换。

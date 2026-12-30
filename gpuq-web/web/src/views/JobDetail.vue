@@ -7,7 +7,7 @@
         </el-button>
         <div style="margin-top:8px;display:flex;align-items:center;gap:10px">
           <h2 style="font-size:20px;font-weight:700;color:var(--ink)">{{ uiText('Job') }} {{ job.id }}: {{ job.name }}</h2>
-          <span class="status-badge" :class="`badge-${job.status}`">{{ uiText(job.status) }}</span>
+          <span class="status-badge" :class="`badge-${job.status}`">{{ uiText(job.paused?'已暂停':job.status) }}</span>
           <span v-if="isLive" class="live-badge">{{ uiText('LIVE') }}</span>
         </div>
       </div>
@@ -17,6 +17,7 @@
       </div>
     </div>
 
+    <Compatibility v-if="job.status==='queued' && !job.cpu_only" :id="jobId"/>
     <!-- Tags -->
     <div class="tags-bar" v-if="job.tags?.length || editingTags">
       <div class="tags-display" v-if="!editingTags">
@@ -147,6 +148,7 @@
 </template>
 
 <script setup lang="ts">
+import Compatibility from '@/components/Compatibility.vue'
 import {systemMessage,uiText,localeTag} from '@/stores/i18n'
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute } from 'vue-router'

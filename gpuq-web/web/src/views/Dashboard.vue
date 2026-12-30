@@ -2,7 +2,10 @@
   <div class="dashboard">
     <div class="exp-head">
       <div><h1>{{ uiText('调度总览') }}</h1><span class="muted">{{ onlineCount }} / {{ data.servers.length }} {{ uiText('台服务器在线 ·') }} {{ totalCards }} {{ uiText('张 GPU') }}</span></div>
-      <el-button type="primary" @click="$router.push('/jobs')">{{ uiText('查看作业池') }} <el-icon><Right/></el-icon></el-button>
+      <div class="actions">
+        <el-button @click="$router.push('/flow')"><el-icon><Share/></el-icon>{{ uiText('调度流图') }}</el-button>
+        <el-button type="primary" @click="$router.push('/jobs')">{{ uiText('查看作业池') }} <el-icon><Right/></el-icon></el-button>
+      </div>
     </div>
 
     <div class="job-strip" :aria-label="uiText('作业状态')">
@@ -73,7 +76,7 @@
         <el-table-column prop="server_name" :label="uiText('服务器')" width="100" />
         <el-table-column prop="status" :label="uiText('状态')" width="100">
           <template #default="{ row }">
-            <span class="status-badge" :class="`badge-${row.status}`">{{ uiText(statusLabel[row.status] || row.status) }}</span>
+            <span class="status-badge" :class="`badge-${row.status}`">{{ uiText(row.paused?'已暂停':statusLabel[row.status] || row.status) }}</span>
           </template>
         </el-table-column>
         <el-table-column prop="gpus" label="GPUs" width="70" />
@@ -91,7 +94,7 @@
 <script setup lang="ts">
 import {uiText,localeTag} from '@/stores/i18n'
 import { computed, ref, onMounted, onUnmounted } from 'vue'
-import { Right } from '@element-plus/icons-vue'
+import { Right, Share } from '@element-plus/icons-vue'
 import { dashboardFrame, mergeDashboard } from '@/stores/dashboard'
 import { fetchDashboard } from '@/stores/api'
 
@@ -101,13 +104,14 @@ let alive = true
 
 let timer: any = null
 
-const statusLabel:Record<string,string>={running:'运行中',queued:'待调度',completed:'已完成',completed_with_warnings:'完成 · 有警告',failed:'失败',lost:'失联',canceled:'已取消'}
+const statusLabel:Record<string,string>={running:'运行中',queued:'待调度',paused:'已暂停',completed:'已完成',completed_with_warnings:'完成 · 有警告',failed:'失败',lost:'失联',canceled:'已取消'}
 const gpuLabel:Record<string,string>={available:'可调度',reserved:'已分配',busy_external:'外部占用',busy_gpuq:'作业占用',disabled:'已停调',stale:'数据过期'}
 const normalizedJobCounts = computed(() => {
   const counts = data.value.job_counts || {}
   return {
     running: counts.running || 0,
     queued: counts.queued || 0,
+    paused: counts.paused || 0,
     completed: counts.completed || 0,
     completed_with_warnings: counts.completed_with_warnings || 0,
     failed: counts.failed || 0,
@@ -209,7 +213,7 @@ onUnmounted(() => { alive=false; if (timer) clearInterval(timer) })
 <style scoped>
 .dashboard h2{font-size:18px;line-height:1.3;margin:0;letter-spacing:-.025em}
 .section-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.job-strip{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border:1px solid var(--line);border-radius:8px;background:var(--surface);padding:12px 0}.job-strip a{padding:0 clamp(8px,1.4vw,22px);border-left:1px solid var(--line);color:var(--ink);text-decoration:none}.job-strip a:first-child{border:0}.job-strip a:hover{background:var(--raised)}.job-strip span{display:flex;align-items:center;gap:6px;color:var(--mute);font-size:12px}.job-strip i{width:7px;height:7px;flex:none;border-radius:50%;background:#89929c}.job-strip .signal-running{background:#27875f}.job-strip .signal-queued,.job-strip .signal-completed_with_warnings{background:#b6761f}.job-strip .signal-completed{background:#4977a6}.job-strip .signal-failed,.job-strip .signal-lost{background:#ba565c}.job-strip b{display:block;font:650 25px/1.4 var(--mono)}
+.job-strip{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));border:1px solid var(--line);border-radius:8px;background:var(--surface);padding:12px 0}.job-strip a{padding:0 clamp(8px,1.4vw,22px);border-left:1px solid var(--line);color:var(--ink);text-decoration:none}.job-strip a:first-child{border:0}.job-strip a:hover{background:var(--raised)}.job-strip span{display:flex;align-items:center;gap:6px;color:var(--mute);font-size:12px}.job-strip i{width:7px;height:7px;flex:none;border-radius:50%;background:#89929c}.job-strip .signal-running{background:#27875f}.job-strip .signal-queued,.job-strip .signal-completed_with_warnings{background:#b6761f}.job-strip .signal-completed{background:#4977a6}.job-strip .signal-failed,.job-strip .signal-lost{background:#ba565c}.job-strip b{display:block;font:650 25px/1.4 var(--mono)}
 .section-header{margin:22px 0 12px}.section-sub{font-size:12px}.fleet-heading{justify-content:flex-start;align-items:baseline}
 .server-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start}
 .dashboard .server-card.rack{min-width:0;padding:15px 16px 8px;border-radius:9px;background:var(--surface);box-shadow:0 3px 14px rgb(20 35 54 / 6%)}

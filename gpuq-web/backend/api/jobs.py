@@ -1,9 +1,11 @@
 import datetime as dt
+import hashlib
 import json
 
 from flask import Blueprint, current_app, jsonify, request
 from sqlalchemy import or_, func
-from models import Job, JobStatus, Server, Tag, job_tags, db
+from sqlalchemy.exc import IntegrityError
+from models import Job, JobStatus, JobSubmission, Server, Tag, job_tags, db
 from ssh_manager import ssh_manager
 from scheduler import admission_policy_from_settings, queued_wait_reason, now
 from job_progress import parse_job_progress
@@ -111,10 +113,13 @@ def list_jobs():
     if status and status.lower() != "all":
         # Support comma-separated multi-status: "running,queued"
         statuses = [s.strip() for s in status.split(",") if s.strip()]
-        if len(statuses) == 1:
-            query = query.filter_by(status=statuses[0])
-        elif statuses:
-            query = query.filter(Job.status.in_(statuses))
+        if statuses:
+            selected = Job.status.in_(statuses)
+            if "paused" in statuses:
+                selected = or_(selected, (Job.status == JobStatus.QUEUED) & Job.paused.is_(True))
+            query = query.filter(selected)
+    if request.args.get("include_paused", "1").lower() in ("0", "false", "no"):
+        query = query.filter(or_(Job.status != JobStatus.QUEUED, Job.paused.is_(False)))
 
     if server_name:
         query = query.filter_by(server_name=server_name)
@@ -193,15 +198,44 @@ def list_jobs():
     return jsonify(result)
 
 
+def submission_result(record, digest=None):
+    if digest is not None and record.digest != digest:
+        return jsonify(error="Idempotency key already bound to another job request"), 409
+    job = db.session.get(Job, record.job_id) if record.job_id is not None else None
+    if job is None:
+        return jsonify(error="Original job deleted"), 410
+    return jsonify(job.to_dict()), 200
+
+
+@bp.get("/by-key")
+def job_by_key():
+    token = request.args.get("key", "").strip()
+    if not token:
+        return jsonify(error="Provide key"), 400
+    record = db.session.get(JobSubmission, token)
+    return submission_result(record) if record else (jsonify(error="Unknown key"), 404)
+
+
 @bp.route("", methods=["POST"])
 def add_job():
     data = request.json
-    if not data:
-        return jsonify({"error": "no data"}), 400
+    if not data or not isinstance(data, dict):
+        return jsonify({"error": "expected job object"}), 400
+    token = request.headers.get("Idempotency-Key", "").strip()
+    if "Idempotency-Key" in request.headers and not 1 <= len(token) <= 160:
+        return jsonify(error="Idempotency-Key must contain 1 to 160 characters"), 400
+    if token:
+        digest = hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        existing = db.session.get(JobSubmission, token)
+        if existing:
+            return submission_result(existing, digest)
     try:
         scheduled = parse_scheduled_after(data.get("scheduled_after"))
     except ValueError as exc:
         return jsonify(error=str(exc)),400
+    bound = data.get("runtime_bound_s",0)
+    if type(bound) is not int or not 0<=bound<=9999999:
+        return jsonify(error="runtime_bound_s must be a nonnegative integer up to 9999999"),400
     required = ("name", "cwd", "command")
     missing = [f for f in required if not data.get(f)]
     if missing:
@@ -242,7 +276,7 @@ def add_job():
         idle_mem_threshold_mb=int(data["idle_mem_threshold_mb"]) if data.get("idle_mem_threshold_mb") is not None else None,
         idle_streak_required=int(data["idle_streak_required"]) if data.get("idle_streak_required") is not None else None,
         scheduled_after=scheduled,
-        notes=data.get("notes", ""),
+        notes=(f"gpuq_runtime_bound_s={bound}\n" if bound else "")+(data.get("notes") or ""),
         description=data.get("description", ""),
         placement_mode=placement_mode,
         requested_server=server_name if placement_mode == "pinned" else data.get("requested_server", ""),
@@ -262,6 +296,19 @@ def add_job():
         io_resource=str(data.get("io_resource", "")).strip(),
     )
 
+    if token:
+        # Acquire the unique key before job or tag writes in this transaction.
+        record = JobSubmission(token=token, digest=digest)
+        db.session.add(record)
+        try:
+            db.session.flush()
+        except IntegrityError:
+            db.session.rollback()
+            existing = db.session.get(JobSubmission, token)
+            if not existing:
+                raise
+            return submission_result(existing, digest)
+
     # Handle tags: list of tag names
     tag_names = data.get("tags", [])
     if tag_names:
@@ -276,6 +323,9 @@ def add_job():
             job.tags.append(tag)
 
     db.session.add(job)
+    if token:
+        db.session.flush()
+        record.job_id = job.id
     db.session.commit()
     scheduler = current_app.extensions.get("scheduler")
     if scheduler:
@@ -292,10 +342,43 @@ def get_job(job_id):
     if scheduler and request.args.get("refresh", "").lower() in {"1", "true", "yes"}:
         scheduler.refresh_job_progress(job)
     item = job.to_dict()
+    if scheduler and job.status == JobStatus.QUEUED:
+        item["wait_reason"] = scheduler.explain_job(job)
     fields = request.args.get("fields", "")
     if scheduler and (not fields or "activity" in fields.split(",")):
         item["activity"] = scheduler.job_activity(job, probe_remote=True)
     return jsonify(project_fields(item, fields))
+
+
+def claim_edit(job):
+    # A concurrent launch claims preparation_status in its lease transaction.
+    # A concurrent edit claims the revision here. Never hold the write across SSH.
+    rev = job.config_revision
+    changed = Job.query.filter(Job.id == job.id, Job.status == JobStatus.QUEUED,
+        Job.config_revision == rev, Job.preparation_status.is_distinct_from("launching")).update(
+        {Job.config_revision: rev + 1}, synchronize_session=False)
+    if not changed:
+        db.session.rollback()
+        return False
+    db.session.refresh(job)
+    # An edit can replace the only note identifying a legacy sentinel. Convert
+    # both together while the revision lock is held, preserving the pause.
+    if job.legacy_pause():
+        job.paused = True
+        job.scheduled_after = None
+    return True
+
+
+def edit_conflict():
+    return jsonify(error="Job changed or is already starting. Refresh before editing."), 409
+
+
+def wake_after_edit(job):
+    db.session.commit()
+    scheduler = current_app.extensions.get("scheduler")
+    if scheduler:
+        scheduler.wake()
+    return jsonify(job.to_dict())
 
 
 @bp.route("/<int:job_id>", methods=["PATCH"])
@@ -303,7 +386,7 @@ def update_job(job_id):
     """Update mutable fields of a job."""
     job = Job.query.get_or_404(job_id)
     data = request.json
-    if not data:
+    if not isinstance(data, dict) or not data:
         return jsonify({"error": "no data"}), 400
 
     try:
@@ -323,6 +406,13 @@ def update_job(job_id):
         if resource_error:
             return jsonify({"error": resource_error}), 400
 
+    if "config_revision" in data and data["config_revision"] != job.config_revision:
+        return edit_conflict()
+    if job.status == JobStatus.QUEUED:
+        if not claim_edit(job):
+            return edit_conflict()
+    elif set(data) - {"name", "notes", "description", "tags", "config_revision"}:
+        return edit_conflict()
     if "description" in data:
         job.description = data["description"]
     if "notes" in data:
@@ -342,6 +432,8 @@ def update_job(job_id):
         if not server:
             return jsonify({"error": f"server '{data['server_name']}' not found"}), 404
         job.server_name = data["server_name"]
+        if data.get("placement_mode", job.placement_mode) == "pinned":
+            job.requested_server = data["server_name"]
     if "queue" in data:
         job.queue = data["queue"]
     if "launch_hold_s" in data:
@@ -397,8 +489,7 @@ def update_job(job_id):
                 db.session.add(tag)
             job.tags.append(tag)
 
-    db.session.commit()
-    return jsonify(job.to_dict())
+    return wake_after_edit(job)
 
 
 @bp.route("/<int:job_id>/start", methods=["POST"])
@@ -415,12 +506,17 @@ def start_job(job_id):
     if job.status != JobStatus.QUEUED:
         return jsonify({"error": f"cannot start job in status {job.status}"}), 409
 
+    if job.is_paused() or (job.scheduled_after and job.scheduled_after > now()):
+        return jsonify(error="Resume or reschedule this job before manual launch"), 409
+    if job.created_at and (now()-job.created_at).total_seconds() < (job.launch_hold_s or 0):
+        return jsonify(error="Launch hold pending"), 409
+    if not claim_edit(job):
+        return edit_conflict()
     policy = admission_settings()
     if data.get("soft_gpu_overlap"):
         append_note(job, "soft_gpu_overlap=1")
     if data.get("force_overlap", policy["force_overlap"]):
         append_note(job, "force_start=1")
-    job.scheduled_after = None
     db.session.commit()
 
     scheduler = current_app.extensions.get("scheduler")
@@ -440,29 +536,25 @@ def start_job(job_id):
 
 @bp.route("/<int:job_id>/pause", methods=["POST"])
 def pause_job(job_id):
-    """Pause a queued job by delaying it far into the future."""
+    """Pause without destroying the original launch time."""
     job = Job.query.get_or_404(job_id)
-    if job.status != JobStatus.QUEUED:
-        return jsonify({"error": f"can only pause queued jobs, got {job.status}"}), 409
-    job.scheduled_after = now() + dt.timedelta(days=3650)
-    append_note(job, "paused=1")
-    db.session.commit()
-    return jsonify(job.to_dict())
+    if not claim_edit(job):
+        return edit_conflict()
+    if not job.is_paused():
+        job.paused = True
+        append_note(job, "queue_paused=1")
+    return wake_after_edit(job)
 
 
 @bp.route("/<int:job_id>/resume", methods=["POST"])
 def resume_job(job_id):
-    """Resume a paused queued job."""
     job = Job.query.get_or_404(job_id)
-    if job.status != JobStatus.QUEUED:
-        return jsonify({"error": f"can only resume queued jobs, got {job.status}"}), 409
-    job.scheduled_after = None
-    append_note(job, "paused=0")
-    db.session.commit()
-    scheduler = current_app.extensions.get("scheduler")
-    if scheduler:
-        scheduler.wake()
-    return jsonify(job.to_dict())
+    if not claim_edit(job):
+        return edit_conflict()
+    if job.is_paused():
+        job.paused = False
+        append_note(job, "paused=0")
+    return wake_after_edit(job)
 
 
 @bp.route("/<int:job_id>/stop", methods=["POST"])
@@ -476,6 +568,9 @@ def delete_job(job_id):
     job = Job.query.get_or_404(job_id)
     if job.status == JobStatus.RUNNING or job.preparation_status=="launching" or job.cleanup_warning:
         return jsonify({"error": "cannot delete running job, cancel first"}), 409
+    if job.status == JobStatus.QUEUED and not claim_edit(job):
+        return edit_conflict()
+    JobSubmission.query.filter_by(job_id=job.id).update({JobSubmission.job_id: None})
     db.session.delete(job)
     db.session.commit()
     return jsonify({"ok": True})
@@ -498,6 +593,7 @@ def _cancel_job(job_id):
     needs_stop = (job.status == JobStatus.RUNNING or pending_cleanup or job.preparation_status=="launching") and bool(job.screen_session)
     # Publish cancellation before terminating the process. The running-job
     # watcher uses an atomic status guard and will preserve this user intent.
+    job.paused = False
     job.status = JobStatus.CANCELED
     job.finished_at = now()
     if needs_stop:
@@ -539,6 +635,8 @@ def retry_job(job_id):
     ):
         return jsonify({"error": f"cannot retry job in status {job.status}"}), 409
 
+    job.paused = False
+    job.config_revision += 1
     job.status = JobStatus.QUEUED
     job.started_at = None
     job.finished_at = None

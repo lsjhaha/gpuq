@@ -30,6 +30,46 @@ class WorkflowIntegration(unittest.TestCase):
         self.headers={"Idempotency-Key":"workflow-test"}
         self.plan=self.client.get("/api/v2/example").json
 
+    def test_current_index_omits_history_and_tracks_late_publications(self):
+        scope = dict(project="runs", protocol="daily")
+        def publish(source, day):
+            data = dict(**scope, experiment="sheet", matrix={"method":["A"]},
+                        snapshot={"source":source, "as_of":f"2026-01-0{day}T00:00:00Z"},
+                        cells=[{"at":["A"],"state":"completed"}])
+            return self.client.post("/api/v2/import",json=data,
+                                    headers={"Idempotency-Key":source+str(day)}).json["id"]
+        def index(**params):
+            return self.client.get("/api/v2/ledger",query_string={**scope,**params}).json
+        self.assertEqual(index(current=1),[])
+        first = publish("report",2)
+        self.assertEqual(index(current=1)[0]["versions"],1)
+        late = publish("report",1)
+        publish("other",1)
+        live = index(current=1,activity=1)
+        self.assertEqual(len(live),2)
+        row = next(r for r in live if r["source"]=="report")
+        self.assertEqual((row["id"],row["versions"],row["stage_count"]),(first,2,1))
+        self.assertEqual([r["id"] for r in index(family=row["family"])],[late,first])
+        latest = publish("report",3)
+        self.assertEqual(index(current=1)[0]["id"],latest)
+        self.assertEqual(len(index()),4)
+
+    def test_ledger_cache_tracks_changed_series_without_truncating_details(self):
+        self.plan["matrix"]={"seed":[1]}
+        run=self.client.post("/api/v2/runs",json=self.plan,headers=self.headers).json
+        route=f"/api/v2/runs/{run['id']}"
+        for count in (2000,2001):
+            with self.app.app_context():
+                stage=Stage.query.filter_by(run_id=run["id"], name="train").one()
+                stage.results={"series":{"train/loss":[[i,0.5] for i in range(count)]}}
+                db.session.commit()
+            for _ in range(2):
+                train=next(s for s in self.client.get(route+"?view=ledger").json["stages"] if s["name"]=="train")
+                self.assertEqual(train["progress"]["current"],count-1)
+                self.assertNotIn("series",train["results"])
+            train=next(s for s in self.client.get(route).json["stages"] if s["name"]=="train")
+            self.assertEqual(len(train["results"]["series"]["train/loss"]),count)
+
     def test_canonical_ledger_preserves_external_evidence(self):
         data=dict(project="audit",experiment="sheet",protocol="report",snapshot={"source":"report","as_of":"2026-01-01"},
                   matrix={"aoi":["A"],"method":["one","two","three","four"]},cells=[

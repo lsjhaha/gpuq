@@ -15,7 +15,7 @@ class Client:
     def __init__(self, base_url: str):
         self.base_url = base_url.rstrip("/")
 
-    def request(self, method: str, path: str, data=None):
+    def request(self, method: str, path: str, data=None, key=None):
         body = json.dumps(data).encode() if data is not None else None
         request = urllib.request.Request(
             self.base_url + path,
@@ -23,6 +23,8 @@ class Client:
             method=method,
             headers={"Content-Type": "application/json"} if body else {},
         )
+        if key:
+            request.add_header("Idempotency-Key", key)
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
                 return json.load(response)
@@ -165,10 +167,11 @@ def main():
 
     jobs = sub.add_parser("jobs")
     jobs.add_argument("--status", default="running,queued")
+    jobs.add_argument("--include-paused",action="store_true",help="include paused jobs in active queue summaries")
     jobs.add_argument("--recent", type=int)
     jobs.add_argument("--limit", type=int, default=50)
     jobs.add_argument("--cursor", type=int)
-    jobs.add_argument("--fields", default="id,status,placement_mode,assigned_server,server_name,assigned_gpus,requested_gpus,gpus,gpu_count,cpu_only,name,wait_reason,progress_stage,progress_current,progress_total,last_error")
+    jobs.add_argument("--fields", default="id,status,paused,placement_mode,assigned_server,server_name,assigned_gpus,requested_gpus,gpus,gpu_count,cpu_only,name,wait_reason,progress_stage,progress_current,progress_total,last_error")
     jobs.add_argument("--json", action="store_true")
     jobs.add_argument("--pretty", action="store_true")
 
@@ -213,6 +216,8 @@ def main():
     audit.add_argument("--pretty", action="store_true")
 
     submit = sub.add_parser("submit")
+    submit.add_argument("--agent", help="record the submitting agent as an agent:NAME tag")
+    submit.add_argument("--key",help="deduplicate a retried job submission")
     submit.add_argument("--name", required=True)
     submit.add_argument("--cwd", required=True)
     submit.add_argument("--command", dest="run_command", required=True)
@@ -235,6 +240,7 @@ def main():
     submit.add_argument("--priority", type=int, default=0)
     submit.add_argument("--queue", default="default")
     submit.add_argument("--launch-hold", type=int, default=0)
+    submit.add_argument("--runtime-bound-s", type=int, default=0, help="Only for jobs with a guaranteed external runtime bound in seconds. GPUQ never kills an overrun.")
     submit.add_argument("--io-resource", default="", help="shared I/O resource tag, e.g. den-dataset")
 
     migrate = sub.add_parser("migrate-conda")
@@ -333,6 +339,8 @@ def main():
                 print(f"{server['id']:>2} {server['name']:<14} {server['status']:<7} {enabled:<8} GPUs={server.get('gpu_count', 0)}")
     elif args.action == "jobs":
         params = {"status": args.status, "limit": args.limit, "fields": args.fields, "envelope": 1}
+        if args.status in ("queued","running,queued","queued,running") and not args.include_paused:
+            params["include_paused"]=0
         if args.recent is not None:
             params["recent"] = args.recent
         if args.cursor is not None:
@@ -356,7 +364,7 @@ def main():
                 else:
                     gpus = "all"
                 wait = (job.get("wait_reason") or {}).get("message", "")
-                print(f"#{job['id']} {job['status']:<9} {assigned}:{gpus} {job['name']} {wait}")
+                print(f"#{job['id']} {('paused' if job.get('paused') else job['status']):<9} {assigned}:{gpus} {job['name']} {wait}")
     elif args.action == "audit-host-storage":
         payload = client.get("/api/resources/audit-storage", {
             "server": args.server, "path": args.path, "exclude": args.exclude,
@@ -420,9 +428,14 @@ def main():
             "priority": args.priority,
             "queue": args.queue,
             "launch_hold_s": args.launch_hold,
+            "runtime_bound_s": args.runtime_bound_s,
             "io_resource": args.io_resource,
         }
-        payload = client.post("/api/jobs", data)
+        if args.agent:
+            if not args.agent.strip() or len(args.agent)>100:
+                raise SystemExit("--agent requires 1 to 100 characters")
+            data["tags"]=["agent:"+args.agent.strip()]
+        payload = client.request("POST","/api/jobs",data,key=args.key) if args.key else client.post("/api/jobs", data)
         if args.json:
             print_json(payload)
             return

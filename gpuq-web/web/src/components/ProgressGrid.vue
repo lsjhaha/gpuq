@@ -79,8 +79,7 @@ function cellText(s:any){
   return [props.label(s.state),n].filter(Boolean).join(' · ')
 }
 function describe(s:any){
-  if(s.state==='not_applicable')return /0-target AOI/i.test(s.message||'')
-    ? uiText('不适用 · 该 AOI 的目标数为 0，按实验设计跳过此项') : uiText('不适用 · 此项不计入完成分支')
+  if(s.state==='not_applicable')return uiText('不适用 · 此项不计入完成分支')
   return [props.label(s.state),amount(s)].filter(Boolean).join(' · ')
 }
 </script>

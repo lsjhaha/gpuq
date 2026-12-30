@@ -29,5 +29,6 @@ class Config:
     RESOURCE_POLL_INTERVAL = int(os.environ.get("GPUQ_RESOURCE_POLL_INTERVAL", "15"))
     RESOURCE_STALE_AFTER = int(os.environ.get("GPUQ_RESOURCE_STALE_AFTER", "45"))
     API_HOST = "127.0.0.1"
+    GPUQ_PLANNER = os.environ.get("GPUQ_PLANNER", "active")
     API_PORT = int(os.environ.get("GPUQ_V2_PORT", "5182"))
     DINGTALK_WEBHOOK = os.environ.get("GPUQ_DINGTALK_WEBHOOK", "")

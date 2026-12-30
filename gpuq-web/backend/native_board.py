@@ -127,12 +127,11 @@ class Board:
 
 
 def install(app):
-    from workflow import Run, Stage, db, ledger_index
+    from workflow import Run, Stage, db, ledger_index, run_catalog
     @lru_cache(maxsize=6)
     def get_board(group, run):
         from experiment_identity import stage_identity
         from result_lineage import named_series
-        from sqlalchemy import func
         root = Path(app.config["TENSORBOARD_ROOT"])
         scope = group + ("/" + run if run else "")
         view = root / ".display" / group / (run or "all")
@@ -141,15 +140,11 @@ def install(app):
             record = db.get_or_404(Run, int(run[4:]))
             if run_dir(record).parent.name != group:
                 abort(404)
-            filters = (Run.id==record.id,)
+            pinned_id = record.id
         else:
-            project = Run.plan["project"].as_string()
-            protocol = func.coalesce(Run.plan["protocol"].as_string(), "default")
-            match = next(((p,v) for p,v in db.session.query(project,protocol).distinct()
-                          if group_key(p,v)==group), None)
+            match = next((scope for scope in run_catalog() if group_key(*scope)==group), None)
             if not match:
                 abort(404)
-            filters = (project==match[0], protocol==match[1])
 
         def refresh():
             # Resolve labels against current records on reload, including new live attempts.
@@ -179,17 +174,14 @@ def install(app):
                     pending.symlink_to(target, target_is_directory=True)
                     os.replace(pending, path)
 
-            query = Run.query.filter(*filters)
-            if not run.startswith("run-"):
-                ids = []
-                for entry in ledger_index(*match):
-                    family = entry["family"]
-                    if (run and run != "live-" + family) or not entry["current"]:
-                        continue
-                    ids.append(entry["id"])
+            if run.startswith("run-"):
+                query = Run.query.filter_by(id=pinned_id)
+            else:
+                ids = [entry["id"] for entry in ledger_index(*match,current=True)
+                       if not run or run == "live-" + entry["family"]]
                 if run and not ids:
                     abort(404)
-                query = query.filter(Run.id.in_(ids))
+                query = Run.query.filter(Run.id.in_(ids))
             for rec in query.order_by(Run.id):
                 plan = rec.plan
                 snap = plan.get("snapshot") or {}

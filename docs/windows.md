@@ -2,12 +2,12 @@
 
 **English** · [简体中文](windows.zh-CN.md) · [GPUQ home](../README.md)
 
-[Download GPUQ Desktop 0.4.1 for Windows x64](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/GPUQ-Desktop-0.4.1-x64.exe)
+[Download GPUQ Desktop 0.5.0 for Windows x64](https://github.com/lsjhaha/gpuq/releases/download/v0.5.0/GPUQ-Desktop-0.5.0-x64.exe)
 
-The installer includes the GPUQ Web scheduler, dashboard, CLI, Python runtime and TensorBoard. It installs for your Windows account and adds a **GPUQ** folder to the Start menu. The installer is unsigned. Check its SHA-256 against [SHA256SUMS](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/SHA256SUMS).
+The installer includes the GPUQ Web scheduler, dashboard, CLI, Python runtime and TensorBoard. It installs for your Windows account and adds a **GPUQ** folder to the Start menu. The installer is unsigned. Check its SHA-256 against [SHA256SUMS](https://github.com/lsjhaha/gpuq/releases/download/v0.5.0/SHA256SUMS).
 
 ```powershell
-Get-FileHash .\GPUQ-Desktop-0.4.1-x64.exe -Algorithm SHA256
+Get-FileHash .\GPUQ-Desktop-0.5.0-x64.exe -Algorithm SHA256
 ```
 
 ## Start with the sandbox
@@ -27,6 +27,14 @@ gpuq ledger --project "Vision Lab" --protocol transfer-v1 --current
 Open **Experiments** and choose **Vision Lab / transfer-v1** to see the report. The menus show activity for each comparison and experiment. The stage counts come from GPUQ. Imported activity is marked as external.
 
 ![Example experiment progress](../gpuq-web/docs/images/transfer-en.png)
+
+## Follow a queued job
+
+Open **Schedule flow** and select a queued job to see its eligible hosts and reservations. The heatmap under **Usage** collects a sample every minute. Open **Recovery** to check lost jobs and their logs.
+
+Run `gpuq usage --days 7` in **GPUQ Terminal** for a weekly summary. Run `gpuq changes` once to get a cursor, then use `gpuq changes --since N` with the last revision to see only the new events. For a local guide to checkpoint evaluation and failure limits, run `gpuq guide --topic autopilot --local`.
+
+The local Windows scheduler uses best-fit placement. To use the optional CP-SAT batch planner, connect to a Linux GPUQ instance with the planner dependencies installed.
 
 ## Connect your lab servers
 

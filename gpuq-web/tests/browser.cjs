@@ -13,7 +13,7 @@ async function main(){
     await english.goto(base)
     await english.getByRole('heading',{name:'GPU availability'}).waitFor()
     const switcher=english.getByRole('combobox',{name:'Language / 语言'})
-    for(const [route,heading] of [['jobs','Job queue'],['servers','Servers'],['conda','Conda environments'],['settings','Settings'],['experiments','Experiments']]){
+    for(const [route,heading] of [['flow','Schedule flow'],['analysis','Usage'],['recovery','Recovery'],['jobs','Job queue'],['servers','Servers'],['conda','Conda environments'],['settings','Settings'],['experiments','Experiments']]){
       await english.locator('nav a[href="#/'+route+'"]').click()
       await english.getByRole('heading',{name:heading,exact:true}).first().waitFor()
     }
@@ -205,7 +205,7 @@ async function main(){
     await p.setViewportSize({width:1440,height:960})
     if(out)await p.screenshot({animations:'disabled',path:path.join(out,'gpuq-v2-fleet.png')})
     assert.deepEqual(errors,[]);assert.deepEqual(unwanted,[])
-    console.log('PASS six navigation entries, job detail, PID attribution, native TensorBoard, run scoping, day/night, JSON import, CSV, scoped two-stage run, isolation, mobile layout')
+    console.log('PASS nine navigation entries, job detail, PID attribution, native TensorBoard, run scoping, day/night, JSON import, CSV, scoped two-stage run, isolation, mobile layout')
   } finally {await browser.close()}
 }
 main().catch(e=>{console.error(e);process.exit(1)})
