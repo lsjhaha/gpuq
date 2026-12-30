@@ -28,6 +28,8 @@ def create_app(test_config=None):
     # Database
     from workflow import bp as workflow_bp
     app.register_blueprint(workflow_bp)
+    from operations import bp as ops_bp
+    app.register_blueprint(ops_bp)
     db.init_app(app)
 
     # WebSocket - use threading mode, eventlet blocks on SSH calls
@@ -142,6 +144,8 @@ def run_service(desktop=None):
         desktop.bind(app)
     inventory.start()
     conda_manager.start()
+    from operations import start_history
+    history = start_history(app)
     scheduler.start()
     print("[gpuq-web] Scheduler started")
     port = app.config["API_PORT"]
@@ -155,6 +159,8 @@ def run_service(desktop=None):
             desktop.serve()
     finally:
         scheduler.stop()
+        history.stop.set()
+        history.thread.join(2)
         conda_manager.stop()
         inventory.stop()
 

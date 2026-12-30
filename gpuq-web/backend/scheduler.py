@@ -1,7 +1,10 @@
 """Global, resource-aware scheduler for pinned and portable GPU jobs."""
 
 import datetime as dt
+from collections import defaultdict
 import pool_policy
+import time
+from planning import Planner, job_hosts
 import uuid
 import json
 import shlex
@@ -12,7 +15,7 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import inspect as sqlalchemy_inspect
 
-from models import GPUMetric, Job, JobStatus, ResourceLease, Server, db
+from models import GPUMetric, Job, JobStatus, JobSubmission, ResourceLease, Server, db
 from portability import resolve_server_command, resolve_server_path
 from ssh_manager import ssh_manager
 from resident_gpu import annotate as annotate_resident, load_rules as resident_rules
@@ -57,7 +60,7 @@ def gpu_idle_reasons(
             continue
         if not ignore_util and int(gpu.get("util", 0)) > util_threshold:
             reasons.append(f"GPU {gpu_id} util={gpu.get('util', 0)}%")
-        if gpu.get("admission_process_blocked"):
+        if gpu.get("process_error") or gpu.get("admission_process_blocked"):
             reasons.append(f"GPU {gpu_id} has another process or unverified process telemetry")
         if int(gpu.get("admission_mem_used",gpu.get("mem_used",0))) > mem_threshold:
             reasons.append(f"GPU {gpu_id} mem={gpu.get('mem_used', 0)}MB")
@@ -118,6 +121,8 @@ def queued_wait_reason(
     """Compatibility helper for older API callers."""
     if job.status != JobStatus.QUEUED:
         return {"status": "not_queued", "message": "", "details": []}
+    if job.is_paused():
+        return {"status": "paused", "message": "Paused", "details": []}
     if job.preparation_status in ("migrating", "failed"):
         return {"status": job.preparation_status, "message": job.preparation_message or "Preparing environment", "details": []}
     if not server:
@@ -216,11 +221,19 @@ class MultiServerScheduler:
         self._path_cache: dict[tuple[str, str], tuple[dt.datetime, bool, str]] = {}
         self._launch_lock = threading.RLock()
         self._protected_hosts = {}
+        self._bounded_protection = {}
         self._reservations = {}
+        mode = app.config.get("GPUQ_PLANNER","active")
+        self.planner = Planner(mode if mode in ("active","shadow","legacy") else "legacy")
 
     def start(self):
         if self._thread and self._thread.is_alive():
             return
+        if self.planner.mode!="legacy" and "workflow" in self.app.blueprints:
+            try:
+                self.planner.worker.start()
+            except OSError:
+                self.app.logger.warning("Planner worker unavailable, using bounded best-fit")
         self._stop_event.clear()
         self._thread = threading.Thread(target=self._run_loop, name="gpuq-scheduler", daemon=True)
         self._thread.start()
@@ -230,6 +243,7 @@ class MultiServerScheduler:
         self._wake_event.set()
         if self._thread:
             self._thread.join(timeout=5)
+        self.planner.worker.close()
 
     def _run_loop(self):
         while not self._stop_event.is_set():
@@ -247,6 +261,50 @@ class MultiServerScheduler:
     def wake(self):
         """Wake the scheduler after a committed queue mutation."""
         self._wake_event.set()
+
+    def _batch(self, queued, handoff=None):
+        if "workflow" not in self.app.blueprints or not self.inventory:
+            return None
+        try:
+            protected = self._protected_hosts
+            if handoff:
+                protected = {h:j for h,j in self._bounded_protection.items()
+                             if j in self._reservations and self._reservations[j][1]>now()}
+            return self.planner.evaluate(self,queued,now(),protected,handoff)
+        except Exception:
+            self.app.logger.exception("Planner failed, using legacy placement")
+            db.session.rollback()
+            self.planner.report = {"mode":self.planner.mode,"engine":"fallback","error":True}
+            return None
+
+    @staticmethod
+    def _plan_constraints(plan, job_id, reserved):
+        # A plan is advisory. The inventory and admission path remain authoritative.
+        blocked = set(reserved)
+        if plan:
+            for owner,(h,ids) in plan.placements.items():
+                if owner!=job_id:
+                    blocked.update((h,i) for i in ids)
+            chosen = plan.placements.get(job_id)
+            for card,(owner,_) in plan.guards.items():
+                if owner!=job_id and not (job_id in plan.deadlines and chosen and
+                        card[0]==chosen[0] and card[1] in chosen[1]):
+                    blocked.add(card)
+        return blocked
+
+    @staticmethod
+    def _drop_unplaced(plan, job_id):
+        # Release only this tick's uncommitted proposal. Keep real leases,
+        # future reservations, backfill guards and occupied cards intact.
+        if plan:
+            plan.placements.pop(job_id, None)
+
+    @staticmethod
+    def _eligible_cards(job, fleet):
+        if job.cpu_only or not fleet:
+            return set()
+        count, hosts = job_hosts(job, fleet)
+        return {(name, i) for name, ids in hosts.items() if len(ids) >= count for i in ids}
 
     def _tick(self):
         with self.app.app_context():
@@ -268,19 +326,34 @@ class MultiServerScheduler:
                 from workflow import reconcile
                 reconcile()
             queued = self._ordered_queue()
+            revisions = {j.id: j.config_revision for j in queued}
             if self.inventory and "workflow" in self.app.blueprints:
                 self._protected_hosts, self._reservations = pool_policy.protect(
                     queued,self.inventory.snapshot(),now(),self._reservations,self._reservation_ready)
+            planned_at = time.monotonic()
+            self._bounded_protection = self._protected_hosts.copy()
+            plan = self._batch(queued)
+            if plan:
+                self._protected_hosts = {h:j for h,j in self._protected_hosts.items()
+                                         if j not in plan.reservations}
             tick_reserved = {
                 (lease.server_name, int(lease.gpu_index))
                 for lease in ResourceLease.query.all()
             }
-            for queue_index, job in enumerate(queued):
+            fleet = {h["server"]: {g["gpu_index"]: g for g in h.get("gpus", [])}
+                     for h in (self.inventory.snapshot() if self.inventory else [])
+                     if h.get("status") == "online" and not h.get("stale") and h.get("schedule_enabled", True)}
+            waiting = defaultdict(set)
+            for job in queued:
+                if job.is_paused() or revisions[job.id] != job.config_revision:
+                    self._drop_unplaced(plan, job.id)
+                    continue
                 if job.scheduled_after and job.scheduled_after > now():
                     self._set_wait(job, "scheduled", f"Scheduled after {job.scheduled_after.isoformat()}")
                     continue
                 concurrency_reason = self._concurrency_wait(job)
                 if concurrency_reason:
+                    self._drop_unplaced(plan, job.id)
                     self._set_wait(job, "waiting", concurrency_reason)
                     continue
                 hold = max(0, int(job.launch_hold_s or 0))
@@ -288,9 +361,19 @@ class MultiServerScheduler:
                 if age < hold:
                     self._set_wait(job, "waiting", f"Launch hold {int(age)}/{hold}s")
                     continue
-                jobs_ahead = sum(1 for earlier in queued[:queue_index] if (earlier.queue or "default") == (job.queue or "default"))
-                placement = self._find_placement(job, excluded_gpus=tick_reserved, jobs_ahead=jobs_ahead)
+                # A position in the raw queue includes e.g. delayed jobs and
+                # unrelated GPU types. Count only ready contenders for these cards.
+                cards = self._eligible_cards(job, fleet)
+                jobs_ahead = len(set().union(*(waiting[c] for c in cards)))
+                blocked = self._plan_constraints(plan,job.id,tick_reserved)
+                preferred = plan.placements.get(job.id) if plan else None
+                placement = self._find_placement(job, excluded_gpus=blocked, jobs_ahead=jobs_ahead,
+                                                 preferred=preferred)
                 if not placement:
+                    self._drop_unplaced(plan, job.id)
+                    if self._wait_reasons.get(job.id, {}).get("status") == "waiting":
+                        for card in cards:
+                            waiting[card].add(job.id)
                     continue
                 server, gpu_ids, remote_cwd = placement
                 tick_reserved.update((server.name, gpu_id) for gpu_id in gpu_ids)
@@ -308,10 +391,19 @@ class MultiServerScheduler:
                     continue
                 with self._launch_lock:
                     db.session.refresh(job)
-                    if job.status != JobStatus.QUEUED:
+                    if self._admission_problem(job, server, gpu_ids, revisions[job.id]):
+                        self._drop_unplaced(plan, job.id)
+                        tick_reserved.difference_update((server.name, i) for i in gpu_ids)
                         continue
-                    ok, message = self._revalidate_and_launch(server, job, gpu_ids, remote_cwd)
+                    if plan and job.id in plan.deadlines and time.monotonic()-planned_at>=45:
+                        self._set_wait(job,"waiting","Backfill window needs a fresh forecast")
+                        continue
+                    ok, message = self._revalidate_and_launch(
+                        server, job, gpu_ids, remote_cwd, revision=revisions[job.id], plan=plan, trigger="tick")
                     if not ok:
+                        if job.preparation_status != "launching":
+                            self._drop_unplaced(plan, job.id)
+                            tick_reserved.difference_update((server.name, i) for i in gpu_ids)
                         self._set_wait(job, "blocked", message)
                 self._idle_streaks.pop(streak_key, None)
             db.session.commit()
@@ -339,6 +431,7 @@ class MultiServerScheduler:
                 job.started_at=job.started_at or now()
                 job.preparation_status="ready"
                 job.preparation_message=""
+                self._record_start(job, "recovery", "unknown", "receipt")
             else:
                 self._set_wait(job,"starting","启动回执未知；保留租约，等待远程确认或停止操作")
         db.session.commit()
@@ -364,7 +457,7 @@ class MultiServerScheduler:
         return True
 
     def _ordered_queue(self):
-        jobs = [j for j in Job.query.filter_by(status=JobStatus.QUEUED) if j.preparation_status != "launching"]
+        jobs = [j for j in Job.query.filter_by(status=JobStatus.QUEUED) if j.preparation_status != "launching" and not j.is_paused()]
         if not jobs:
             return []
         instant=now()
@@ -372,9 +465,23 @@ class MultiServerScheduler:
             (Job.finished_at.is_(None)) | (Job.finished_at > instant-dt.timedelta(days=1))).all()
         return pool_policy.rank(jobs,pool_policy.recent_usage(recent,instant),instant)
 
+    def _prepare_reservation(self,job,name):
+        server = Server.query.filter_by(name=name).first()
+        if not server or not self._workspace_available(server,resolve_server_path(server,job.cwd))[0]:
+            return False
+        if not self._inputs_available(job,server):
+            return False
+        if not job.conda_env:
+            return True
+        if not self.conda_manager:
+            return False
+        return self.conda_manager.ensure_for_job(job,server)[0]
+
     def _reservation_ready(self,job,name):
         server=Server.query.filter_by(name=name).first()
-        if self._concurrency_wait(job) or not self._workspace_available(server,resolve_server_path(server,job.cwd))[0]:
+        if (not server or not server.schedule_enabled or self._concurrency_wait(job)
+                or not self._workspace_available(server, resolve_server_path(server, job.cwd))[0]
+                or not self._inputs_available(job, server)):
             return False
         return not job.conda_env or (self.conda_manager and self.conda_manager.job_env_matches(job,server))
 
@@ -386,6 +493,10 @@ class MultiServerScheduler:
         self._wait_reasons[job.id] = detail
 
     def explain_job(self, job: Job) -> dict[str, Any]:
+        if job.is_paused():
+            return {"status": "paused", "message": "Paused", "details": []}
+        if job.scheduled_after and job.scheduled_after > now():
+            return {"status": "scheduled", "message": f"Scheduled after {job.scheduled_after.isoformat()}", "details": []}
         if job.preparation_status in ("migrating", "failed"):
             return {
                 "status": job.preparation_status,
@@ -441,6 +552,7 @@ class MultiServerScheduler:
         job: Job,
         excluded_gpus: set[tuple[str, int]] | None = None,
         jobs_ahead: int = 0,
+        preferred=None,
     ) -> tuple[Server, list[int], str] | None:
         effective_excluded = set(excluded_gpus or set())
         effective_excluded.update(
@@ -469,6 +581,9 @@ class MultiServerScheduler:
                 gpu_ids = []
             elif requested_gpus.lower() == "all":
                 gpu_ids = [gpu["gpu_index"] for gpu in snapshot.get("gpus", [])]
+                if not gpu_ids:
+                    self._set_wait(job, "blocked", "Whole-host GPU inventory unavailable")
+                    return None
             else:
                 gpu_ids = job.requested_gpu_list()
                 if not gpu_ids:
@@ -490,6 +605,9 @@ class MultiServerScheduler:
             available, message = self._workspace_available(server, remote_cwd)
             if not available:
                 self._set_wait(job, "blocked", f"Working directory is unavailable on {server.name}: {remote_cwd}: {message}")
+                return None
+            if not self._inputs_available(job, server):
+                self._set_wait(job, "blocked", "Required input artifact is unreadable")
                 return None
             ready, message = self.conda_manager.ensure_for_job(job, server) if self.conda_manager else (True, "")
             if not ready:
@@ -530,6 +648,17 @@ class MultiServerScheduler:
             require_contiguous=bool(job.require_contiguous),
             excluded_gpus=effective_excluded,
         ) if self.inventory else []
+        if preferred and self.inventory:
+            # Preserve fallback candidates when a workspace, input or env is unavailable.
+            host, selected = preferred
+            other = {(host,g["gpu_index"]) for g in (self.inventory.get_server(host) or {}).get("gpus",[])
+                     if g["gpu_index"] not in selected}
+            if (not allowed or host in allowed) and host not in excluded:
+                suggested = self.inventory.recommend(gpu_count=gpu_count,gpu_type=job.gpu_type or "",
+                    min_gpu_memory_mb=max(0,int(job.min_gpu_memory_mb or 0)),allowed_servers={host},
+                    require_contiguous=bool(job.require_contiguous),excluded_gpus=effective_excluded|other)
+                if suggested and set(suggested[0]["gpus"])==set(selected):
+                    candidates = suggested[:1]+[c for c in candidates if c["server"]!=host]
         # Defense in depth for older/custom inventory implementations that do
         # not yet honor excluded_gpus.
         candidates = [
@@ -563,7 +692,7 @@ class MultiServerScheduler:
             elif diagnostics:
                 matching = int(diagnostics.get("configured_total", 0))
                 noun = "GPU is" if matching == 1 else "GPUs are"
-                ahead = f"; {jobs_ahead} higher-priority or earlier job(s) are ahead in this queue" if jobs_ahead else ""
+                ahead = f"; {jobs_ahead} earlier waiting job(s) share eligible GPU(s)" if jobs_ahead else ""
                 available = diagnostics.get("available_total", 0)
                 if available:
                     best = diagnostics.get("max_available_on_server", 0)
@@ -621,6 +750,54 @@ class MultiServerScheduler:
                 occupied.update(running.gpu_list())
         return occupied
 
+    def _admission_problem(self, job, server, gpu_ids, revision):
+        if job.status != JobStatus.QUEUED or job.preparation_status == "launching":
+            return "Job already claimed or no longer queued"
+        if job.config_revision != revision:
+            return "Job configuration changed during selection"
+        if job.is_paused():
+            return "Paused"
+        if job.scheduled_after and job.scheduled_after > now():
+            return "Scheduled start pending"
+        if job.created_at and (now()-job.created_at).total_seconds() < (job.launch_hold_s or 0):
+            return "Launch hold pending"
+        if not server.schedule_enabled:
+            return "Scheduling disabled"
+        if job.cpu_only != (not gpu_ids):
+            return "Requested GPU count changed"
+        if job.placement_mode == "auto":
+            allowed = parse_name_set(job.allowed_servers)
+            if ((allowed and server.name not in allowed) or server.name in parse_name_set(job.excluded_servers)
+                    or (not job.cpu_only and len(gpu_ids) != job.gpu_count)):
+                return "Server or card count outside current scope"
+        else:
+            raw = (job.requested_gpus or job.gpus or "").strip().lower()
+            if ((job.requested_server or job.server_name) != server.name or
+                    (raw != "all" and set(job.requested_gpu_list()) != set(gpu_ids))):
+                return "Pinned server or GPUs changed"
+        return self._concurrency_wait(job)
+
+    def _claim_launch(self, job, server, gpu_ids, remote_cwd, revision):
+        # Remote probes may take seconds. Re-read after probing, then atomically
+        # fence concurrent PATCH/pause before writing the leases in this txn.
+        db.session.refresh(job)
+        db.session.refresh(server)
+        reason = self._admission_problem(job, server, gpu_ids, revision)
+        if reason:
+            return reason
+        if resolve_server_path(server, job.cwd) != remote_cwd:
+            return "Workspace mapping changed during selection"
+        claimed = Job.query.filter(Job.id == job.id, Job.config_revision == revision,
+            Job.status == JobStatus.QUEUED, Job.paused.is_(False),
+            Job.preparation_status.is_distinct_from("launching"),
+            (Job.scheduled_after.is_(None) | (Job.scheduled_after <= now())),
+            Server.query.filter_by(id=server.id, schedule_enabled=True).exists()).update(
+                {Job.preparation_status: "launching"}, synchronize_session=False)
+        if not claimed:
+            db.session.rollback()
+            return "Job changed during selection"
+        return ""
+
     def _revalidate_and_launch(
         self,
         server: Server,
@@ -631,7 +808,10 @@ class MultiServerScheduler:
         ignore_gpu_util: bool | None = None,
         idle_util_threshold: int | None = None,
         idle_mem_threshold_mb: int | None = None,
+        *, revision=None, plan=None, trigger="manual",
     ) -> tuple[bool, str]:
+        if revision is None:
+            revision = job.config_revision
         if not job.cpu_only:
             rules = resident_rules()
             if "workflow" in self.app.blueprints or any((server.name,idx) in rules for idx in gpu_ids):
@@ -648,7 +828,9 @@ class MultiServerScheduler:
                         return False, "Insufficient free memory beside the resident allocation"
             else:
                 metrics = ssh_manager.get_gpu_metrics(server)
-            self._save_gpu_metrics(server.name, metrics)
+            if (job.requested_gpus or job.gpus or "").strip().lower() == "all" and set(gpu_ids) != {
+                    g["gpu_index"] for g in metrics}:
+                return False, "Whole-host GPU inventory changed"
             policy = admission_policy_from_settings(self.app)
             util_threshold = policy["util"] if idle_util_threshold is None else idle_util_threshold
             mem_threshold = policy["mem"] if idle_mem_threshold_mb is None else idle_mem_threshold_mb
@@ -665,6 +847,11 @@ class MultiServerScheduler:
             return False, f"Working directory is unavailable on {server.name}: {remote_cwd}: {err}"
 
         try:
+            reason = self._claim_launch(job, server, gpu_ids, remote_cwd, revision)
+            if reason:
+                return False, reason
+            if not job.cpu_only:
+                self._save_gpu_metrics(server.name, metrics)
             for gpu_id in gpu_ids:
                 db.session.add(ResourceLease(job_id=job.id, server_name=server.name, gpu_index=gpu_id))
             job.assigned_server = server.name
@@ -677,7 +864,7 @@ class MultiServerScheduler:
             db.session.rollback()
             return False, "One or more GPUs were reserved by another placement"
 
-        self._launch_job(server, job, remote_cwd)
+        self._launch_with_context(server, job, remote_cwd, trigger, plan)
         db.session.refresh(job)
         if job.status == JobStatus.RUNNING:
             self._wait_reasons.pop(job.id, None)
@@ -704,6 +891,7 @@ class MultiServerScheduler:
             concurrency_reason = self._concurrency_wait(job)
             if concurrency_reason:
                 return False, concurrency_reason
+            revision = job.config_revision
             placement = self._find_placement(job)
             if not placement:
                 reason = self.explain_job(job)
@@ -718,7 +906,25 @@ class MultiServerScheduler:
                 ignore_gpu_util=ignore_gpu_util,
                 idle_util_threshold=idle_util_threshold,
                 idle_mem_threshold_mb=idle_mem_threshold_mb,
+                revision=revision,
             )
+
+    def _record_start(self, job, trigger, engine, action):
+        if "workflow" in self.app.blueprints:
+            from workflow import PlacementEvent
+            detail = dict(status="started", server=job.server_name, gpus=job.gpu_list(),
+                          trigger=trigger, engine=engine, action=action, revision=job.config_revision)
+            db.session.add(PlacementEvent(job_id=job.id, detail=detail))
+
+    def _launch_with_context(self, server, job, remote_cwd, trigger, plan):
+        planned = plan.placements.get(job.id) if plan else None
+        exact = bool(planned and planned[0] == server.name and set(planned[1]) == set(job.gpu_list()))
+        action = ("backfill" if exact and job.id in plan.deadlines else
+                  "place" if exact or trigger == "manual" else "fallback")
+        # All launches use _launch_lock. Attach transient metadata without
+        # changing the transport callback interface used by integrations.
+        job._launch_context = (trigger, plan.engine if plan else trigger if trigger == "manual" else "legacy", action)
+        self._launch_job(server, job, remote_cwd)
 
     def _launch_job(self, server: Server, job: Job, remote_cwd: str):
         session_name = job.screen_session
@@ -746,11 +952,8 @@ class MultiServerScheduler:
             job.preparation_message = ""
             job.screen_session = session_name
             job.log_path = log_path
+            self._record_start(job, *getattr(job, "_launch_context", ("manual", "manual", "place")))
             db.session.commit()
-            if "workflow" in self.app.blueprints:
-                from workflow import PlacementEvent
-                db.session.add(PlacementEvent(job_id=job.id, detail={"status":"started","server":server.name,"gpus":job.gpu_list()}))
-                db.session.commit()
             self._emit("job_updated", job.to_dict())
         except Exception as exc:
             job.preparation_message = f"Unconfirmed remote launch: {exc}"
@@ -770,13 +973,19 @@ class MultiServerScheduler:
         if job.log_path:
             try:
                 log_content = ssh_manager.read_remote_file(server, job.log_path, tail=240)
+                if log_content.startswith("[Error reading "):
+                    return
                 apply_job_progress(job, parse_job_progress(log_content))
                 for line in reversed(log_content.splitlines()):
-                    if "exit_code:" in line:
-                        exit_code = int(line.split("exit_code:")[-1].strip())
-                        break
+                    if line.startswith("[gpuq-web] exit_code:"):
+                        raw = line.split("exit_code:", 1)[1].strip()
+                        if raw.lstrip("-").isdigit():
+                            exit_code = int(raw)
+                            break
             except Exception:
-                pass
+                # No reliable receipt. Keep ownership until a successful poll.
+                db.session.rollback()
+                return
         job.exit_code = exit_code if exit_code is not None else -1
         if exit_code == 0:
             job.status = JobStatus.COMPLETED
@@ -791,6 +1000,15 @@ class MultiServerScheduler:
                 job.failure_stage = job.progress_stage or "runtime"
         else:
             job.status = JobStatus.FAILED
+            if not job.last_error:
+                lines = [line.strip() for line in log_content.splitlines()
+                         if line.strip() and not line.startswith("[gpuq-web]")]
+                diagnostic = next((line for line in reversed(lines) if any(
+                    clue in line.lower() for clue in ("error:", "exception:", "out of memory",
+                    "stale file handle", "permission denied", "not found", "no such file",
+                    "killed", "oom", "fatal", "failed"))), "")
+                job.last_error = (diagnostic or f"Process exited with code {exit_code}")[:512]
+            job.failure_stage = job.failure_stage or job.progress_stage or "runtime"
         job.finished_at = now()
         # Remote checks can outlive a concurrent /stop request. Compare against
         # the persisted running state atomically, without flushing stale ORM
@@ -852,7 +1070,7 @@ class MultiServerScheduler:
                 gpu = by_index.get(gpu_id)
                 if not gpu or gpu_id in occupied:
                     continue
-                if gpu.get("admission_process_blocked", gpu.get("processes")):
+                if gpu.get("process_error") or gpu.get("admission_process_blocked", gpu.get("processes")):
                     continue
                 reasons = gpu_idle_reasons(
                     [gpu_id], metrics, policy["util"], policy["mem"], policy["ignore_gpu_util"]
@@ -861,10 +1079,17 @@ class MultiServerScheduler:
                     clean_pool.append(gpu_id)
 
             queued = self._ordered_queue()
+            revisions = {j.id: j.config_revision for j in queued}
+            planned_at = time.monotonic()
+            plan = self._batch(queued,(server.name,clean_pool,by_index)) if queued else None
             for candidate in queued:
                 if not clean_pool:
                     break
-                if self._protected_hosts.get(server.name,candidate.id)!=candidate.id:
+                planned = plan.placements.get(candidate.id) if plan else None
+                if plan and (not planned or planned[0]!=server.name or not set(planned[1]).issubset(clean_pool)):
+                    continue
+                if self._protected_hosts.get(server.name,candidate.id)!=candidate.id and (not plan or
+                        self._protected_hosts[server.name] not in plan.reservations):
                     continue
                 if candidate.cpu_only:
                     continue
@@ -909,7 +1134,7 @@ class MultiServerScheduler:
                     type_needle = (candidate.gpu_type or "").strip().lower()
                     min_mem = max(0, int(candidate.min_gpu_memory_mb or 0))
                     matching = []
-                    for gid in clean_pool:
+                    for gid in (planned[1] if planned else clean_pool):
                         g = by_index[gid]
                         if type_needle and not any(t in str(g.get("name","")).lower() for t in type_needle.split("|")):
                             continue
@@ -937,7 +1162,11 @@ class MultiServerScheduler:
                     except Exception:
                         continue
 
+                if (planned and set(chosen) != set(planned[1])) or time.monotonic()-planned_at >= 45:
+                    continue
                 try:
+                    if self._claim_launch(candidate, server, chosen, remote_cwd, revisions[candidate.id]):
+                        continue
                     ResourceLease.query.filter(
                         ResourceLease.job_id == finished_job.id,
                         ResourceLease.server_name == server.name,
@@ -955,7 +1184,7 @@ class MultiServerScheduler:
                     db.session.rollback()
                     continue
 
-                self._launch_job(server, candidate, remote_cwd)
+                self._launch_with_context(server, candidate, remote_cwd, "handoff", plan)
                 db.session.refresh(candidate)
                 if candidate.status == JobStatus.RUNNING:
                     self._wait_reasons.pop(candidate.id, None)
@@ -1021,6 +1250,7 @@ class MultiServerScheduler:
         ):
             jobs = Job.query.filter_by(status=status).order_by(Job.finished_at.desc()).all()
             for job in jobs[history_limit:]:
+                JobSubmission.query.filter_by(job_id=job.id).update({JobSubmission.job_id: None})
                 db.session.delete(job)
         db.session.commit()
 

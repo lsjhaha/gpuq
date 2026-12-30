@@ -7,6 +7,7 @@ import datetime as dt
 import hashlib
 import json
 import math
+import posixpath
 import random
 import shlex
 import time
@@ -95,11 +96,26 @@ class SandboxTransport:
     def execute(self,server,command,timeout=30):
         if server.name not in FLEET:
             return 1,"","unknown sandbox server"
-        if command.startswith("test -d "):
-            return (0,"","") if shlex.split(command)[2].startswith("/workspace") else (1,"","workspace missing")
-        if command.startswith("head -c ") or command.startswith(("test -f ","test -r ")):
+        # Compatibility probes test the closest writable parent of an
+        # output directory. The simulated filesystem has one writable root.
+        if command.startswith(("test -d ", "( p=")):
+            parts = shlex.split(command)
+            path = parts[2] if command.startswith("test -d ") else parts[1][2:].removesuffix(";")
+            path = posixpath.normpath(path)
+            if path == "/workspace" or path.startswith("/workspace/"):
+                return 0,"",""
+            return 1,"","workspace missing"
+        if command.startswith("head -c "):
             f=object_file(shlex.split(command)[-1])
             return (0,f.read_text(),"") if f.is_file() else (1,"","missing output")
+        if command.startswith(("test -f ", "test -r ", "test -s ")):
+            # Never decode checkpoint bytes when the caller asked for stat.
+            args = shlex.split(command)
+            for i in range(0, len(args), 4):
+                path = object_file(args[i+2])
+                if not path.is_file() or (args[i+1] == "-s" and not path.stat().st_size):
+                    return 1,"","missing output"
+            return 0,"",""
         if " env list " in command:
             return 0,"base /opt/conda\nvision /opt/conda/envs/vision",""
         if "package_count" in command:

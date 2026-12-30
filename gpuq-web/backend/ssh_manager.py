@@ -6,7 +6,7 @@ import re
 import shlex
 import posixpath
 import stat
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 import threading
 import time
 from typing import Any
@@ -20,9 +20,10 @@ class SSHManager:
     def __init__(self):
         self._connect_locks: dict[str, threading.Lock] = {}
         self._clients: dict[str, paramiko.SSHClient] = {}
+        self._users: dict[paramiko.SSHClient, int] = {}
         self._lock = threading.Lock()
 
-    def _get_client(self, server) -> paramiko.SSHClient:
+    def _get_client(self, server, *, scope=None) -> paramiko.SSHClient:
         allowed={s.strip() for s in os.getenv("GPUQ_V2_SSH_HOSTS","").split(",") if s.strip()}
         endpoints={f"{server.host}:{server.port or 22}"}
         if server.jump_host:
@@ -35,16 +36,42 @@ class SSHManager:
         with lock:
             with self._lock:
                 client = self._clients.get(key)
-            if client and self._is_alive(client):
-                return client
-            if client is not None:
+            if client is not None and not self._is_alive(client):
+                self._retire(key, client)
+                client = None
+            if client is None:
+                client = self._create_client(server)
                 with self._lock:
-                    self._clients.pop(key, None)
-                self._close_client(client)
-            client = self._create_client(server)
-            with self._lock:
-                self._clients[key] = client
+                    self._clients[key] = client
+            if scope is not None:
+                with self._lock:
+                    self._users[client] = self._users.get(client, 0) + 1
+                scope.callback(self._release, key, client)
             return client
+
+    def _release(self, name, client):
+        with self._lock:
+            self._users[client] -= 1
+            if self._users[client]:
+                return
+            del self._users[client]
+            retired = self._clients.get(name) is not client
+        if retired:
+            self._close_client(client)
+        elif not self._is_alive(client):
+            self.invalidate(name, expected=client)
+
+    def _retire(self, name, expected):
+        # An active transport can refuse new sessions while other channels
+        # still have commands or SFTP transfers in flight. Let them finish.
+        with self._lock:
+            client = self._clients.get(name)
+            if client is None or (expected is not None and expected is not client):
+                return
+            del self._clients[name]
+            if client in self._users:
+                return
+        self._close_client(client)
 
     def _create_client(self, server) -> paramiko.SSHClient:
         with ExitStack() as cleanup:
@@ -109,40 +136,38 @@ class SSHManager:
         with self._lock:
             lock = self._connect_locks.setdefault(name, threading.Lock())
         with lock:
-            with self._lock:
-                client = self._clients.get(name)
-                if client is None or (expected is not None and expected is not client):
-                    return
-                del self._clients[name]
-            self._close_client(client)
+            self._retire(name, expected)
+
+    @contextmanager
+    def _session(self, server, *, timeout=None, sftp=False):
+        for attempt in range(2):
+            with ExitStack() as scope:
+                client = self._get_client(server, scope=scope)
+                try:
+                    if sftp:
+                        channel = scope.enter_context(client.open_sftp())
+                    else:
+                        transport = client.get_transport()
+                        if transport is None:
+                            raise EOFError("SSH transport closed")
+                        channel = transport.open_session(timeout=timeout)
+                        scope.callback(channel.close)
+                except (paramiko.SSHException, EOFError, OSError):
+                    self.invalidate(server.name, expected=client)
+                    if attempt:
+                        raise
+                    continue
+                # Once handed to the caller, a command or write may already
+                # have taken effect. Never replay it after a lost reply.
+                yield channel
+                return
 
     def execute(self, server, command: str, timeout: int = 30) -> tuple[int, str, str]:
-        # Only retry opening a session. After exec_command the remote side may
-        # have started the operation even when its acknowledgement was lost.
-        for attempt in range(2):
-            client = self._get_client(server)
-            transport = client.get_transport()
-            try:
-                if transport is None:
-                    raise EOFError("SSH transport closed")
-                channel = transport.open_session(timeout=timeout)
-                break
-            except (paramiko.SSHException, EOFError, OSError):
-                if not self._is_alive(client):
-                    self.invalidate(server.name, expected=client)
-                if attempt:
-                    raise
-        try:
+        with self._session(server, timeout=timeout) as channel:
             channel.settimeout(timeout)
             channel.exec_command(command)
             channel.shutdown_write()
             return self._read_command(channel, timeout)
-        finally:
-            try:
-                channel.close()
-            finally:
-                if not self._is_alive(client):
-                    self.invalidate(server.name, expected=client)
 
     @staticmethod
     def _read_command(channel, timeout):
@@ -170,7 +195,7 @@ class SSHManager:
         """Mirror append-only event files for one attempt. Never follow symlinks."""
         reset = False
         seen = set()
-        with self._get_client(server).open_sftp() as sftp:
+        with self._session(server, sftp=True) as sftp:
             sftp.get_channel().settimeout(15)
             def visit(remote, local):
                 nonlocal reset
@@ -186,8 +211,9 @@ class SSHManager:
                         target.parent.mkdir(parents=True, exist_ok=True)
                         offset = target.stat().st_size if target.exists() else 0
                         if item.st_size < offset:
-                            target.unlink()
-                            offset, reset = 0, True
+                            # Attempts have unique append-only logdirs. A short
+                            # listing or truncation cannot revoke prior evidence.
+                            raise OSError("远端 TensorBoard 日志缩短，缓存已保留")
                         if item.st_size == offset:
                             continue
                         with sftp.open(source, "rb") as src, target.open("ab") as dst:
@@ -205,10 +231,8 @@ class SSHManager:
                 mode = 0
             if stat.S_ISDIR(mode):
                 visit(path, cache)
-        for old in cache.rglob("events.out.tfevents.*"):
-            if old.is_file() and old not in seen:
-                old.unlink()
-                reset = True
+        if any(old.is_file() and old not in seen for old in cache.rglob("events.out.tfevents.*")):
+            raise OSError("远端 TensorBoard 日志暂时缺失，缓存已保留")
         return cache, reset
 
     def test_connection(self, server) -> tuple[bool, str]:
@@ -399,7 +423,7 @@ ps -eo pid=,ppid=,user=,etime=,args= -ww 2>/dev/null
 
         # Write script to remote
         script_remote = f"/tmp/gpuq-job-{session_name}.sh"
-        with self._get_client(server).open_sftp() as sftp:
+        with self._session(server, sftp=True) as sftp:
             with sftp.file(script_remote, "w") as f:
                 f.write(script_content)
         self.execute(server, f"chmod +x {script_remote}", timeout=5)
@@ -451,9 +475,10 @@ ps -eo pid=,ppid=,user=,etime=,args= -ww 2>/dev/null
 
     def close_all(self):
         with self._lock:
-            for client in self._clients.values():
-                self._close_client(client)
+            idle = [client for client in self._clients.values() if client not in self._users]
             self._clients.clear()
+        for client in idle:
+            self._close_client(client)
 
 
 from config import MODE

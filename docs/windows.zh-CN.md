@@ -2,12 +2,12 @@
 
 [English](windows.md) · **简体中文** · [GPUQ 首页](../README.zh-CN.md)
 
-[下载 GPUQ Desktop 0.4.1 · Windows x64](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/GPUQ-Desktop-0.4.1-x64.exe)
+[下载 GPUQ Desktop 0.5.0 · Windows x64](https://github.com/lsjhaha/gpuq/releases/download/v0.5.0/GPUQ-Desktop-0.5.0-x64.exe)
 
-安装包内置 GPUQ Web 调度器、网页、命令行、Python 和 TensorBoard。双击安装到当前用户目录，在开始菜单找到 **GPUQ** 文件夹。安装包尚未签名，可用 PowerShell 计算 SHA-256，与 [SHA256SUMS](https://github.com/lsjhaha/gpuq/releases/download/v0.4.1/SHA256SUMS) 核对。
+安装包内置 GPUQ Web 调度器、网页、命令行、Python 和 TensorBoard。双击安装到当前用户目录，在开始菜单找到 **GPUQ** 文件夹。安装包尚未签名，可用 PowerShell 计算 SHA-256，与 [SHA256SUMS](https://github.com/lsjhaha/gpuq/releases/download/v0.5.0/SHA256SUMS) 核对。
 
 ```powershell
-Get-FileHash .\GPUQ-Desktop-0.4.1-x64.exe -Algorithm SHA256
+Get-FileHash .\GPUQ-Desktop-0.5.0-x64.exe -Algorithm SHA256
 ```
 
 ## 先看示例
@@ -27,6 +27,14 @@ gpuq ledger --project "Vision Lab" --protocol transfer-v1 --current
 进入「实验与结果」，选择 **Vision Lab / transfer-v1**。展开「比较范围」或「实验」，能看到运行和排队中的阶段数。来自外部报告的状态会标出「外部」。
 
 ![实验矩阵](../gpuq-web/docs/images/transfer-zh.png)
+
+## 查看调度记录
+
+打开「调度流图」，选择一项排队作业，查看有资格运行它的主机和预留卡位。「资源分析」按分钟采样，首次打开时可能需要稍等。打开「恢复中心」可检查失联的作业和日志。
+
+在 **GPUQ Terminal** 中运行 `gpuq usage --days 7` 查看最近一周的用量。用 `gpuq changes` 获取当前游标，下一次用 `gpuq changes --since N` 读取增量。将 N 替换为上次返回的 revision。运行 `gpuq guide --topic autopilot --local` 可离线阅读检查点评测和失败保护指南。
+
+Windows 本地调度器使用最佳适配策略。要启用可选的 CP-SAT 批量规划器，请连接已安装规划依赖的 Linux GPUQ 实例。
 
 ## 接入实验室服务器
 

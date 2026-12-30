@@ -57,3 +57,26 @@ def evaluation_audit(plan, stages):
                               owner=owner,job_id=receipt.get("job_id")))
         return dict(basis="external_execution",items=items)
     return dict(basis="workflow" if not snapshot else "external", items=items)
+
+
+def mark_current(entries):
+    """Entries arrive newest ID first. A delayed snapshot may have an older source clock."""
+    from datetime import datetime
+    current = {}
+    for entry in entries:
+        if not entry["source"]:
+            entry["current"] = True
+            continue
+        try:
+            stamp = datetime.fromisoformat(entry["as_of"].strip().replace("Z","+00:00"))
+            stamp = stamp.timestamp() if stamp.tzinfo else None
+        except (ValueError, AttributeError):
+            stamp = None
+        family = entry["family"]
+        prior = current.get(family)
+        if prior is None or (stamp is not None and prior[0] is not None and stamp>prior[0]):
+            current[family] = stamp,entry["id"]
+        entry["current"] = False
+    for entry in entries:
+        if entry["source"]:
+            entry["current"] = current[entry["family"]][1] == entry["id"]

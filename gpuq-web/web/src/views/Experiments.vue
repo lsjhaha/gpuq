@@ -1,5 +1,5 @@
 <template>
-  <div class="exp-head" :class="{'board-heading':layout==='board'}"><div><h1>{{ uiText('实验与结果') }}</h1><span class="muted">{{ uiText('Experiments: {0} · stages: {1}', loaded.length, rows.length) }}</span></div>
+  <div class="exp-head" :class="{'board-heading':layout==='board'}"><div><h1>{{ uiText('实验与结果') }}</h1><span class="muted">{{ totals }}</span></div>
     <div class="actions"><el-button @click="openEditor('tb')">{{ uiText('导入 TensorBoard 日志') }}</el-button><el-button :icon="Upload" @click="openEditor('import')">{{ uiText('导入结果') }}</el-button><el-button :icon="Plus" type="primary" @click="openEditor('plan')">{{ uiText('提交实验') }}</el-button></div>
   </div>
   <el-alert v-if="error" type="error" :title="error" :closable="false"/>
@@ -27,7 +27,7 @@
         </el-option>
       </el-select>
     </div>
-    <details v-if="selectedFamily" :key="selectedFamily" class="versions" @toggle="historyOpen=($event.target as HTMLDetailsElement).open"><summary>{{ uiText('Versions ({0})', historyEntries.length) }}</summary><select v-if="historyOpen" :aria-label="uiText('历史版本')" v-model="runFilter"><option :value="'live-'+selectedFamily">{{ uiText('跟随最新') }}</option><option v-for="r in historyEntries" :value="String(r.id)" :key="r.id">{{ r.as_of || runLabel(r) }}</option></select></details>
+    <details v-if="selectedFamily" :key="selectedFamily" class="versions" @toggle="historyOpen=($event.target as HTMLDetailsElement).open"><summary>{{ uiText('Versions ({0})', versionCount) }}</summary><select v-if="historyOpen" :disabled="!historyEntries.length" :aria-label="uiText('历史版本')" v-model="runFilter"><option :value="'live-'+selectedFamily">{{ uiText('跟随最新') }}</option><option v-for="r in historyEntries" :value="String(r.id)" :key="r.id">{{ r.as_of || historyLabels.get(r.id) }}</option></select></details>
     <span v-if="runFilter && !runFilter.startsWith('live-')">{{ uiText('正在查看历史版本') }} <button @click="runFilter='live-'+selectedFamily">{{ uiText('回到最新') }}</button></span></div>
   <div class="result-nav"><div class="result-tabs" role="group" :aria-label="uiText('实验视图')">
     <button v-for="tab in tabs" :key="tab.id" :aria-pressed="layout===tab.id" @click="layout=tab.id">{{ uiText(tab.label) }}</button>
@@ -42,7 +42,8 @@
       <el-button v-if="availableRows.some(s=>s.state==='manual')" size="small" @click="release">{{ uiText('只补就绪评测') }}</el-button>
       <select :aria-label="uiText('阶段状态')" v-model="status"><option value="">{{ uiText('全部状态') }}</option><option v-for="s in statuses" :key="s" :value="s">{{ label(s) }}</option></select>
       <el-button size="small" @click="exportCsv">{{ uiText('导出 CSV') }}</el-button></div></div>
-    <template v-if="layout==='matrix'">
+    <p v-if="loading" class="muted" role="status">{{ uiText('正在读取实验记录…') }}</p>
+    <template v-else-if="layout==='matrix'">
       <ExperimentChanges v-if="focusRecords.length && (!runFilter||runFilter.startsWith('live-'))" :records="focusRecords" :storage-key="group+viewKey" @locate="gridPanel?.locate($event)"/>
       <ProgressGrid ref="gridPanel" v-if="focusRun" :key="viewKey" :run="focusRun" :filter="status" :label="label"/>
       <el-empty v-else :description="uiText('暂无实验')"/>
@@ -82,7 +83,7 @@
 </template>
 <script setup lang="ts">
 import {systemMessage,uiText} from '@/stores/i18n'
-import {computed,onMounted,onBeforeUnmount,ref,watch} from 'vue'
+import {computed,shallowRef,onMounted,onBeforeUnmount,ref,watch} from 'vue'
 import axios from 'axios'
 import {useRoute} from 'vue-router'
 import {ElMessage} from 'element-plus'
@@ -94,7 +95,7 @@ import ExperimentChanges from '@/components/ExperimentChanges.vue'
 import ScopeOption from '@/components/ScopeOption.vue'
 import {combineRuns} from '@/stores/ledger'
 import {theme} from '@/stores/theme'
-const runs=ref<any[]>([]),group=ref(''),runFilter=ref(''),status=ref('')
+const runs=shallowRef<any[]>([]),group=ref(''),runFilter=ref(''),status=ref('')
 const error=ref(''),dialog=ref(false),editor=ref('plan'),source=ref(''),checked=ref<any>(null),editorError=ref(''),busy=ref(false)
 const tbFile=ref<File>()
 const badStates=['failed','invalid','lost','canceled','blocked']
@@ -103,7 +104,7 @@ const states:Record<string,string>={verifying:'等待产物校验',manual:'待�
 const label=(v:string)=>v==='observed'?uiText('已采集'):uiText(states[v]||v)
 const keyOf=(r:any)=>JSON.stringify([r.project,r.protocol])
 const groupLabel=(g:string)=>JSON.parse(g).join(' / ')
-const catalog=ref<any[]>([])
+const catalog=shallowRef<any[]>([])
 const groups=computed(()=>catalog.value.map(keyOf))
 type Activity = Record<string, number>
 function priority(activity: Activity) {
@@ -118,10 +119,14 @@ const activityByScope = computed(() => new Map(scopeOptions.value.map(item => [i
 const tabs=[{id:'matrix',label:'实验矩阵'},{id:'stage',label:'阶段明细'},{id:'summary',label:'指标汇总'},{id:'audit',label:'评测对账'},{id:'board',label:'TensorBoard'}]
 const gridPanel=ref<InstanceType<typeof ProgressGrid>>()
 const layout=ref('matrix'),focusFamily=ref('')
-const entries=ref<any[]>([])
-const families=computed(()=>entries.value.filter(r=>r.current).filter((r,i,all)=>all.findIndex(v=>v.family===r.family)===i))
-const historyOpen=ref(false)
-const selectedFamily=computed(()=>runFilter.value.startsWith('live-')?runFilter.value.slice(5):entries.value.find(r=>String(r.id)===runFilter.value)?.family||'')
+const entries=shallowRef<any[]>([])
+const families=computed(()=>{
+ const unique=new Map<string,any>()
+ for(const r of entries.value)if(r.current && !unique.has(r.family))unique.set(r.family,r)
+ return [...unique.values()]
+})
+const historyOpen=ref(false),history=shallowRef<any[]>([])
+const selectedFamily=computed(()=>runFilter.value.startsWith('live-')?runFilter.value.slice(5):history.value.find(r=>String(r.id)===runFilter.value)?.family||'')
 function experimentLabel(r: any) {
   const detail = r.source || r.axes?.join(' × ')
   return detail && families.value.some(f => f.family !== r.family && f.experiment === r.experiment)
@@ -132,8 +137,14 @@ const experimentOptions = computed(() => families.value.map(r => ({
 })).sort((a,b) => priority(a.activity) - priority(b.activity)))
 // A pinned version must never inherit the latest submission's live badge.
 const selectedActivity = computed(() => experimentOptions.value.find(o => o.key === runFilter.value)?.activity || {})
-const historyEntries=computed(()=>entries.value.filter(r=>r.family===selectedFamily.value))
+const versionCount=computed(()=>families.value.find(r=>r.family===selectedFamily.value)?.versions||0)
+const historyEntries=computed(()=>history.value.filter(r=>r.family===selectedFamily.value))
 const loaded=computed(()=>runs.value.filter(r=>keyOf(r)===group.value && (!runFilter.value||runFilter.value===String(r.id)||runFilter.value==='live-'+r.family)))
+const totals=computed(()=>{
+ if(runFilter.value && !runFilter.value.startsWith('live-'))return loaded.value.length?uiText('Experiments: {0} · stages: {1}',1,loaded.value[0].stages.length):''
+ const selected=entries.value.filter(r=>!runFilter.value||runFilter.value==='live-'+r.family)
+ return uiText('Experiments: {0} · stages: {1}',selected.length,selected.reduce((n,r)=>n+r.stage_count,0))
+})
 const rows=computed(()=>loaded.value.flatMap(r=>r.stages.map((s:any)=>({...s,snapshot:r.snapshot,experiment:r.experiment,runId:r.id}))))
 const viewKey=computed(()=>runFilter.value||focusFamily.value)
 const focusRecords=computed(()=>runFilter.value ? loaded.value : loaded.value.filter(r=>r.family===focusFamily.value))
@@ -152,64 +163,162 @@ const matrixRows=computed(()=>{
  }
  return [...byVariant.values()].filter(v=>!status.value||Object.values<any>(v.byName).some(s=>s.state===status.value))
 })
-function runLabel(run:any){
- const matches=entries.value.filter(r=>r.experiment===run.experiment)
- if(matches.length<2)return run.experiment
- const stamp=run.as_of
- const peers=matches.filter(r=>r.as_of===stamp).sort((a,b)=>a.id-b.id)
- return [run.experiment,stamp,peers.length>1?uiText('Submission {0}', peers.findIndex(r=>r.id===run.id)+1):''].filter(Boolean).join(' · ')
-}
+const historyLabels=computed(()=>{
+ const labels=new Map<number,string>()
+ const items=historyEntries.value.filter(r=>!r.as_of)
+ items.forEach((r,i)=>labels.set(r.id,items.length>1?r.experiment+' · '+uiText('Submission {0}',items.length-i):r.experiment))
+ return labels
+})
 const displayParams=(p:any)=>Object.entries(p||{}).map(([k,v])=>k+'='+v).join(' · ')
 const boardUrl=computed(()=>{
   const prefix=catalog.value.find(item=>keyOf(item)===group.value)?.tensorboard
   // A new immutable publication has a fresh board; live workflow boards keep their zoom across polls.
-  const selected=runFilter.value.startsWith('live-') && loaded.value[0]?.snapshot
-    ? 'run-'+loaded.value[0].id : runFilter.value
+  const latest=families.value.find(r=>runFilter.value==='live-'+r.family)
+  const selected=latest?.source ? 'run-'+latest.id : runFilter.value
   const scope=selected && (/^\d+$/.test(selected)?'run-'+selected:selected)+'/'
   return prefix ? prefix+scope+'?darkMode='+String(theme.value==='dark') : ''
 })
 const formatMetrics=(metrics:any)=>Object.entries(metrics||{}).map(([k,v])=>k+' '+Number(v).toPrecision(4)).join(' · ')||'—'
 const initialGroup=keyOf(useRoute().query)
-watch(groups,v=>{if(!v.includes(group.value)) group.value=v.includes(initialGroup)?initialGroup:v[0]||''})
-let chooseDefault=true,generation=0
-const immutable=new Map<number,any>()
-watch(group,()=>{
-  chooseDefault=true;runFilter.value='';status.value='';entries.value=[];focusFamily.value='';runs.value=[];immutable.clear()
-  loadGroup().catch(e=>error.value=message(e))
+const scopeKey='gpuq.v2.lastComparison'
+// Load the selected ledger without waiting for activity across all projects.
+// Only persist a scope after the server confirms that it still exists.
+function savedGroup(){
+  try{return localStorage.getItem(scopeKey)||''}catch{return ''}
+}
+function readScope(key:string){
+  try{
+    const pair=JSON.parse(key)
+    if(Array.isArray(pair)&&pair.length===2&&pair.every(v=>typeof v==='string'&&v.trim())){
+      return {project:pair[0],protocol:pair[1]}
+    }
+  }catch{}
+}
+const preferred=readScope(initialGroup)||readScope(savedGroup())
+if(preferred){
+  group.value=keyOf(preferred)
+  catalog.value=[preferred]
+}
+watch(groups,v=>{
+  if(v.includes(group.value)){
+    try{if(savedGroup()!==group.value)localStorage.setItem(scopeKey,group.value)}catch{}
+    return
+  }
+  group.value=[initialGroup,savedGroup()].find(k=>v.includes(k))||v[0]||''
 })
-watch(runFilter,()=>{status.value='';loadGroup().catch(e=>error.value=message(e))})
+let chooseDefault=true
+const immutable=new Map<number,any>()
+let indexRequest:AbortController|undefined
+watch(group,()=>{
+  try {if(group.value)localStorage.setItem(scopeKey,group.value)} catch {}
+  chooseDefault=true;runFilter.value='';status.value='';entries.value=[];focusFamily.value='';runs.value=[];immutable.clear()
+  history.value=[];historyOpen.value=false
+  loadGroup().catch(report)
+})
+watch(runFilter,()=>{status.value=''})
 function message(e:any){return e.response?.data?.error||e.message}
+function report(e:any){if(!axios.isCancel(e))error.value=message(e)}
 async function loadGroup(){
- const selected=group.value;if(!selected)return
- const [project,protocol]=JSON.parse(selected),current=++generation
- const {data:index}=await axios.get('/api/v2/ledger',{params:{project,protocol,activity:1}})
- if(current!==generation)return
+ const selected=group.value
+ indexRequest?.abort()
+ indexRequest=undefined
+ if(!selected)return
+ const [project,protocol]=JSON.parse(selected)
+ indexRequest=new AbortController()
+ const {signal}=indexRequest
+ const {data:index}=await axios.get('/api/v2/ledger',{params:{project,protocol,activity:1,current:1},signal})
+   .finally(()=>{if(indexRequest?.signal===signal)indexRequest=undefined})
+ if(signal.aborted || selected!==group.value)return
  entries.value=index
  if(!families.value.some(r=>r.family===focusFamily.value))focusFamily.value=families.value[0]?.family||''
  if(chooseDefault){
    chooseDefault=false
-   if(index[0]?.source){runFilter.value='live-'+index[0].family;return}
+   if(index[0]?.source)runFilter.value='live-'+index[0].family
  }
- const filter=runFilter.value
- const wanted=index.filter((r:any)=>filter && !filter.startsWith('live-') ? String(r.id)===filter :
-   (!filter || filter==='live-'+r.family) && (!r.source || families.value.some(f=>f.id===r.id)))
- const native=wanted.filter((r:any)=>!r.source)
- const batch=native.length>1 ? axios.get('/api/v2/runs',{params:{project,protocol,view:'ledger',native:1,family:filter.startsWith('live-')?filter.slice(5):undefined}}).then(({data})=>new Map<number,any>(data.map((r:any)=>[r.id,r]))) : undefined
- const records=await Promise.all(wanted.map(async(r:any)=>{
-   let record=r.source?immutable.get(r.id):batch?(await batch).get(r.id):undefined
-   if(!record){
-     record=(await axios.get('/api/v2/runs/'+r.id,{params:{view:'ledger'}})).data
-     if(record.snapshot)record={...record,stages:record.stages.map((s:any)=>({...s,state:s.execution_state||s.state}))}
-     if(r.source && current===generation){
+}
+watch(selectedFamily,()=>{historyOpen.value=false;history.value=[]})
+watch([historyOpen,selectedFamily,versionCount],async ([open,family],_,cleanup)=>{
+ if(!open || !family)return
+ const current=entries.value.filter(r=>r.family===family)
+ if(current.length===versionCount.value){history.value=current;return}
+ const [project,protocol]=JSON.parse(group.value)
+ const request=new AbortController()
+ cleanup(()=>request.abort())
+ try{
+   const {data}=await axios.get('/api/v2/ledger',{params:{project,protocol,family},signal:request.signal})
+   if(!request.signal.aborted)history.value=data
+ }catch(e){report(e)}
+})
+// A matrix needs only its visible family. Other tables compare all selected runs.
+const target=computed(()=>layout.value==='board' ? 'board' :
+  runFilter.value || (layout.value==='matrix' && focusFamily.value?'live-'+focusFamily.value:''))
+const loading=ref(false)
+let requested='',reading=false,lastNative=''
+watch([entries,target],async ([index,filter],_,cleanup)=>{
+ if(!index.length || filter==='board'){loading.value=false;requested='';return}
+ const family=filter.startsWith('live-')?filter.slice(5):undefined
+ const wanted=filter && !family ? history.value.filter(r=>String(r.id)===filter)
+   : index.filter(r=>r.current && (!family || r.family===family))
+ const [project,protocol]=JSON.parse(group.value)
+ const request=new AbortController()
+ const {signal}=request
+ const key=JSON.stringify([group.value,filter])
+ if(key!==requested){runs.value=[];loading.value=true;requested=key;lastNative=''}
+ cleanup(()=>{request.abort();reading=false})
+ reading=true
+ try{
+   const native=wanted.filter(r=>!r.source)
+   const batch=new Map<number,any>()
+   if(native.length>1){
+     const {data}=await axios.get('/api/v2/runs',{params:{project,protocol,view:'ledger',native:1,family},signal})
+     for(const record of data)batch.set(record.id,record)
+   }
+   const records=await Promise.all(wanted.map(async r=>{
+     if(r.source && immutable.has(r.id))return immutable.get(r.id)
+     let record=batch.get(r.id)
+     if(!record)record=(await axios.get('/api/v2/runs/'+r.id,{params:{view:'ledger'},signal})).data
+     record={...record,family:r.family}
+     if(record.snapshot)record.stages=record.stages.map((s:any)=>({...s,state:s.execution_state||s.state}))
+     if(r.source && !signal.aborted){
        if(immutable.size>=24)immutable.delete(immutable.keys().next().value!)
        immutable.set(r.id,record)
      }
+     return record
+   }))
+   if(signal.aborted)return
+   // Avoid rebuilding large grids and tables when a poll returns identical data.
+   if(native.length){
+     const payload=JSON.stringify(records)
+     if(payload===lastNative)return
+     lastNative=payload
+   }else if(records.length===runs.value.length && records.every((r,i)=>r===runs.value[i]))return
+   runs.value=records
+ }catch(e){report(e)}
+ finally{if(!signal.aborted){loading.value=false;reading=false}}
+})
+let initialCatalog=true
+const catalogRequest=new AbortController()
+async function load(){
+ if(polling)return
+ polling=true
+ const {signal}=catalogRequest
+ try{
+   error.value=''
+   // On the first visit a lightweight index can choose the first scope.
+   // A late response must never replace the more complete activity index.
+   if(initialCatalog&&!group.value){
+     axios.get('/api/v2/groups',{signal}).then(({data})=>{
+       if(initialCatalog&&!signal.aborted&&!group.value)catalog.value=data
+     }).catch(()=>{}) // Optional warmup. The full request reports errors.
    }
-   return {...record,family:r.family}
- }))
- if(current===generation && filter===runFilter.value)runs.value=records
+   const index=axios.get('/api/v2/groups?activity=1',{signal}).then(({data})=>{
+     initialCatalog=false
+     if(!signal.aborted)catalog.value=data
+   })
+   await Promise.all([index,group.value?loadGroup():null])
+ }catch(e){report(e)}finally{polling=false}
 }
-async function load(){if(polling)return;polling=true;try{catalog.value=(await axios.get('/api/v2/groups?activity=1')).data;if(group.value)await loadGroup();error.value=''}catch(e){error.value=message(e)}finally{polling=false}}
+function refresh(){if(!document.hidden && !reading && !indexRequest)load()}
 const advanced=ref(false),manual=ref(false),starterHosts=ref<string[]>([]),starterOptions=ref<string[]>([])
 const starter=ref<Record<string,string>>({}),templatePlan=ref<any>()
 const starterFields=[['project','项目'],['experiment','实验设置'],['protocol','评测协议'],['workspace','工作目录'],['train','训练命令'],['checkpoint','训练产物（相对输出目录）'],['evaluate','评测命令']]
@@ -258,12 +367,20 @@ async function retry(s:any){try{await axios.post('/api/v2/stages/'+s.id+'/retry'
 function exportCsv(){
  const escape=(v:any)=>'"'+String(v??'').replace(/^[=+@-]/,"'$&").replace(/"/g,'""')+'"'
  const totals=new Map<number,any>()
- for(const r of loaded.value)for(const sh of r.grid.sheets)for(const line of sh.rows)for(const id of line.cells)if(id!=null)totals.set(id,sh)
+ const batches=new Map<string,any[]>()
+ for(const r of loaded.value){
+   const key=r.snapshot?'snapshot-'+r.id:r.family||'run-'+r.id
+   if(!batches.has(key))batches.set(key,[])
+   batches.get(key)!.push(r)
+ }
+ for(const group of batches.values())for(const sh of combineRuns(group).grid.sheets)
+   for(const line of sh.rows)for(const id of line.cells)if(id!=null)totals.set(id,sh)
  const csv=[[uiText('实验'),uiText('组合'),uiText('参数'),uiText('阶段'),uiText('状态'),uiText('指标'),uiText('适用'),uiText('来源说明'),uiText('切片完成分支'),uiText('切片适用分支'),uiText('切片不适用')],...visible.value.map(s=>[s.experiment,s.variant,displayParams(s.params),s.name,s.state,JSON.stringify(s.results.metrics||{}),s.applicable!==false,s.message,totals.get(s.id)?.complete_cells,totals.get(s.id)?.applicable,totals.get(s.id)?.excluded])]
  const url=URL.createObjectURL(new Blob(['\uFEFF'+csv.map(row=>row.map(escape).join(',')).join('\n')],{type:'text/csv;charset=utf-8'}))
  const a=document.createElement('a');a.href=url;a.download='gpuq-results.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)
 }
-onMounted(()=>{load();timer=setInterval(load,5000)});onBeforeUnmount(()=>clearInterval(timer))
+onMounted(()=>{load();timer=setInterval(refresh,5000);document.addEventListener('visibilitychange',refresh)})
+onBeforeUnmount(()=>{clearInterval(timer);catalogRequest.abort();indexRequest?.abort();document.removeEventListener('visibilitychange',refresh)})
 </script>
 <style scoped>
 .starter{display:grid;gap:8px;margin:10px 0}.starter label{display:grid;gap:4px}.starter input:not([type=checkbox]){width:100%;padding:6px;color:var(--ink);background:var(--surface);border:1px solid var(--line)}.starter input[type=checkbox]{justify-self:start}.receipt{color:var(--ink);background:var(--surface)}.versions select{display:block;max-width:min(80vw,480px)}.versions summary{cursor:pointer;color:var(--accent)}

@@ -27,7 +27,7 @@ import zhCN from 'element-plus/es/locale/lang/zh-cn'
 import {uiText,language} from '@/stores/i18n'
 import {ref,onMounted} from 'vue'
 import api from 'axios'
-import {Connection, DataAnalysis, Monitor, List, Coin, Box, Setting, Sunny, Moon} from '@element-plus/icons-vue'
+import {Share,TrendCharts,FirstAidKit,Connection, DataAnalysis, Monitor, List, Coin, Box, Setting, Sunny, Moon} from '@element-plus/icons-vue'
 import {theme,selectTheme} from './stores/theme'
 const themeOptions = [
   {value:'light', label:'白天', icon:Sunny},
@@ -36,8 +36,11 @@ const themeOptions = [
 const content=ref<HTMLElement>()
 const menu=[
   {path:'/',label:'调度总览',icon:Monitor},
+  {path:'/flow',label:'调度流图',icon:Share},
   {path:'/jobs',label:'作业池',icon:List},
   {path:'/experiments',label:'实验与结果',icon:DataAnalysis},
+  {path:'/analysis',label:'资源分析',icon:TrendCharts},
+  {path:'/recovery',label:'恢复中心',icon:FirstAidKit},
   {path:'/servers',label:'服务器',icon:Coin},
   {path:'/conda',label:'Conda',icon:Box},
   {path:'/settings',label:'设置',icon:Setting},

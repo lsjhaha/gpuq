@@ -3,6 +3,9 @@ import { createRouter, createWebHashHistory } from 'vue-router'
 const router = createRouter({
   history: createWebHashHistory(),
   routes: [
+    { path: '/analysis', component: () => import('@/views/Operations.vue') },
+    { path: '/recovery', component: () => import('@/views/Operations.vue') },
+    { path: '/flow', component: () => import('@/views/ScheduleFlow.vue') },
     { path: '/overview', redirect: '/' },
     { path: '/queue', redirect: '/jobs' },
     { path: '/experiments', component: () => import('@/views/Experiments.vue') },

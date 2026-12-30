@@ -119,6 +119,8 @@ class Job(db.Model):
     exit_code = db.Column(db.Integer, nullable=True)
     launch_hold_s = db.Column(db.Integer, default=0)
     scheduled_after = db.Column(db.DateTime, nullable=True)
+    paused = db.Column(db.Boolean, nullable=False, default=False, server_default="0")
+    config_revision = db.Column(db.Integer, nullable=False, default=0, server_default="0")
     idle_util_threshold = db.Column(db.Integer, nullable=True)  # None = use global
     idle_mem_threshold_mb = db.Column(db.Integer, nullable=True)
     idle_streak_required = db.Column(db.Integer, nullable=True)
@@ -161,15 +163,34 @@ class Job(db.Model):
     tags = db.relationship("Tag", secondary=job_tags, lazy="subquery",
                            backref=db.backref("jobs", lazy=True))
 
+    def legacy_pause(self):
+        # Pre-2.1 pause wrote both a ten-year sentinel and a local-time note.
+        # Distinguish it from explicit future starts and resumed jobs.
+        if not self.scheduled_after or "paused=1" not in (self.notes or ""):
+            return False
+        for line in reversed(self.notes.splitlines()):
+            if line == "paused=0" or line.endswith("] paused=0"):
+                return False
+            if line == "paused=1" or line.endswith("] paused=1"):
+                try:
+                    stamp = dt.datetime.fromisoformat(line[1:20])
+                except ValueError:
+                    stamp = dt.datetime.utcnow()
+                return abs((self.scheduled_after - stamp).days - 3650) <= 2
+        return False
+
+    def is_paused(self):
+        return self.status == JobStatus.QUEUED and bool(self.paused or self.legacy_pause())
+
     def gpu_list(self):
         raw = self.assigned_gpus or self.gpus
-        if not raw:
+        if not raw or raw.strip().lower() == "all":
             return []
         return [int(g) for g in raw.split(",") if g.strip()]
 
     def requested_gpu_list(self):
         raw = self.requested_gpus or (self.gpus if self.placement_mode != "auto" else "")
-        if not raw:
+        if not raw or raw.strip().lower() == "all":
             return []
         return [int(g) for g in raw.split(",") if g.strip()]
 
@@ -193,7 +214,9 @@ class Job(db.Model):
             "log_path": self.log_path,
             "exit_code": self.exit_code,
             "launch_hold_s": self.launch_hold_s,
-            "scheduled_after": self.scheduled_after.isoformat() if self.scheduled_after else None,
+            "scheduled_after": self.scheduled_after.isoformat() if self.scheduled_after and not self.legacy_pause() else None,
+            "paused": self.is_paused(),
+            "config_revision": self.config_revision or 0,
             "idle_util_threshold": self.idle_util_threshold,
             "idle_mem_threshold_mb": self.idle_mem_threshold_mb,
             "idle_streak_required": self.idle_streak_required,
@@ -233,6 +256,14 @@ class Job(db.Model):
             "cleanup_warning": self.cleanup_warning or "",
             "tags": [t.to_dict() for t in self.tags],
         }
+
+
+class JobSubmission(db.Model):
+    """Durable idempotency record, even after a job is explicitly deleted."""
+    __tablename__ = "job_submissions"
+    token = db.Column(db.String(160), primary_key=True)
+    digest = db.Column(db.String(64), nullable=False)
+    job_id = db.Column(db.Integer, nullable=True, index=True)
 
 
 class ResourceLease(db.Model):

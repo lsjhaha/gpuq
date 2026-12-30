@@ -1,13 +1,14 @@
 <template>
   <div class="jobs-page">
     <header class="pool-header">
-      <div><h2>{{ uiText('作业池') }}</h2><span class="page-subtitle">{{ rawJobs.length }} {{ uiText('个作业 ·') }} {{ statusCount('running') }} {{ uiText('个运行中 ·') }} {{ statusCount('queued') }} {{ uiText('个待调度') }}</span></div>
+      <div><h2>{{ uiText('作业池') }}</h2><span class="page-subtitle">{{ rawJobs.length }} {{ uiText('个作业 ·') }} {{ statusCount('running') }} {{ uiText('个运行中 ·') }} {{ statusCount('queued') }} {{ uiText('个待调度') }} · {{ statusCount('paused') }} {{ uiText('个暂停') }}</span></div>
       <div class="hero-actions">
         <el-button @click="showTagManager = true"><el-icon><PriceTag /></el-icon>{{ uiText('管理标签') }}</el-button>
         <el-button type="primary" @click="showAdd = true"><el-icon><Plus /></el-icon>{{ uiText('新建作业') }}</el-button>
       </div>
     </header>
 
+    <SchedulePanel/>
     <QueueOverview/>
 
     <!-- Toolbar: search + filters -->
@@ -91,7 +92,7 @@
               </div>
             </td>
             <td class="status">
-              <span class="status-badge" :class="'badge-'+row.status">{{ statusOptions.find(s => s.value === row.status)?.label || row.status }}</span>
+              <span class="status-badge" :class="'badge-'+displayStatus(row)">{{ statusOptions.find(s => s.value === displayStatus(row))?.label || row.status }}</span>
             </td>
             <td class="server_name">
               <span class="clip" :title="row.assigned_server || row.server_name">{{ row.assigned_server || row.server_name || uiText('自动选机') }}</span>
@@ -99,7 +100,7 @@
             </td>
             <td class="activity">
               <span class="clip" :title="device(row)">{{ device(row) }}</span>
-              <el-tooltip v-if="row.status === 'queued' && row.wait_reason" placement="top" :content="waitDetails(row.wait_reason)">
+              <el-tooltip v-if="displayStatus(row) === 'queued' && row.wait_reason" placement="top" :content="waitDetails(row.wait_reason)">
                 <span class="subline clip wait-chip" :class="'wait-'+row.wait_reason.status">{{ systemMessage(row.wait_reason.message) }}</span>
               </el-tooltip>
               <template v-else-if="row.status === 'running' && !row.cpu_only">
@@ -125,9 +126,9 @@
                   <button class="more" :aria-label="uiText('操作')+' #'+row.id">•••</button>
                   <template #dropdown>
                     <el-dropdown-menu>
-                      <el-dropdown-item v-if="row.status === 'queued'" @click="handleStart(row)">{{ uiText('启动') }}</el-dropdown-item>
-                      <el-dropdown-item v-if="row.status === 'queued'" @click="handlePause(row)">{{ uiText('暂停') }}</el-dropdown-item>
-                      <el-dropdown-item v-if="row.status === 'canceled'" @click="handleResume(row)">{{ uiText('恢复') }}</el-dropdown-item>
+                      <el-dropdown-item v-if="displayStatus(row) === 'queued'" @click="handleStart(row)">{{ uiText('启动') }}</el-dropdown-item>
+                      <el-dropdown-item v-if="displayStatus(row) === 'queued'" @click="handlePause(row)">{{ uiText('暂停') }}</el-dropdown-item>
+                      <el-dropdown-item v-if="row.paused" @click="handleResume(row)">{{ uiText('恢复') }}</el-dropdown-item>
                       <el-dropdown-item v-if="['failed','lost','completed','completed_with_warnings','canceled'].includes(row.status)" @click="handleRetry(row)">{{ uiText('重试') }}</el-dropdown-item>
                       <el-dropdown-item v-if="['queued','running'].includes(row.status)" @click="handleStop(row)">{{ uiText('停止') }}</el-dropdown-item>
                       <el-dropdown-item v-if="row.status !== 'running'" @click="handleDelete(row)">{{ uiText('删除') }}</el-dropdown-item>
@@ -376,6 +377,7 @@
 
 <script setup lang="ts">
 import {systemMessage,uiText,localeTag} from '@/stores/i18n'
+import SchedulePanel from '@/components/SchedulePanel.vue'
 import QueueOverview from '@/components/QueueOverview.vue'
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { fetchJobs, addJob, cancelJob, retryJob, deleteJob, fetchServers, fetchTags, createTag, updateTag, deleteTag, startJob, pauseJob, resumeJob, stopJob } from '@/stores/api'
@@ -424,14 +426,16 @@ const sortOrder = ref<'asc' | 'desc'>('desc')
 
 const serverNames = computed(() => servers.value.map((s: any) => s.name))
 
+function displayStatus(row:any){return row.paused?'paused':row.status}
 const statusOptions = computed(() => {
   const counts: Record<string, number> = {}
   for (const j of rawJobs.value) {
-    counts[j.status] = (counts[j.status] || 0) + 1
+    counts[displayStatus(j)] = (counts[displayStatus(j)] || 0) + 1
   }
   return [
     { label: uiText('全部'), value: '', count: rawJobs.value.length },
     { label: uiText('待调度'), value: 'queued', count: counts['queued'] || 0 },
+    { label: uiText('已暂停'), value: 'paused', count: counts['paused'] || 0 },
     { label: uiText('运行中'), value: 'running', count: counts['running'] || 0 },
     { label: uiText('已完成'), value: 'completed', count: counts['completed'] || 0 },
     { label: uiText('完成有警告'), value: 'completed_with_warnings', count: counts['completed_with_warnings'] || 0 },
@@ -483,7 +487,7 @@ let generation = 0
 let refreshing = false
 let refreshTimer: ReturnType<typeof setInterval>
 const jobs = computed(() => {
-  const selected = rawJobs.value.filter(row => !multiStatus.value || row.status === multiStatus.value)
+  const selected = rawJobs.value.filter(row => !multiStatus.value || displayStatus(row) === multiStatus.value)
   const field = sortField.value
   const direction = sortOrder.value === 'asc' ? 1 : -1
   return selected.sort((a,b) => {
@@ -601,7 +605,7 @@ function getTagJobCount(tagName: string) {
 }
 
 function statusCount(status: string) {
-  return rawJobs.value.filter((j: any) => j.status === status).length
+  return rawJobs.value.filter((j: any) => displayStatus(j) === status).length
 }
 
 function waitDetails(reason: any) {
@@ -841,7 +845,7 @@ onBeforeUnmount(() => {
 .job-table a{color:var(--accent);text-decoration:none}
 .job-table a:hover{text-decoration:underline}
 .job-table .id{width:66px;padding-left:14px}
-.job-table .status{width:106px}
+.job-table .status{width:120px}
 .job-table .server_name{width:12%}
 .job-table .activity{width:15%}
 .job-table .priority{width:11%}
@@ -867,7 +871,7 @@ code.subline{font-family:var(--mono)}
 .wait-ready{color:var(--green)}
 @container (max-width:1090px){
   .job-table td,.job-table th{padding-inline:6px}
-  .job-table .status{width:98px}
+  .job-table .status{width:112px}
   .job-table .id{width:61px}
   .job-table .started_at{width:126px}
   .job-table .pool-actions{width:110px}
@@ -886,11 +890,14 @@ code.subline{font-family:var(--mono)}
 @container (max-width:560px){
   .job-table tr{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:12px}
   .job-table .id{grid-row:1;grid-column:1;align-self:center}
-  .job-table .status{grid-row:1;grid-column:1;align-self:center;margin-left:48px}
+  .job-table .status{grid-row:1;grid-column:1/-1;align-self:center;margin-inline:48px 102px}
+  .job-table .status-badge{padding-inline:5px;font-size:12px}
   .job-table .pool-actions{grid-row:1;grid-column:2}
   .job-table .priority,.job-table .started_at{grid-row:4}
 }
 .status-badge {
+  overflow-wrap: normal;
+  word-break: normal;
   display: inline-block;
   padding: 2px 7px;
   border-radius: 8px;
@@ -960,4 +967,5 @@ code.subline{font-family:var(--mono)}
   .toolbar-right>:first-child{grid-column:1/-1}.toolbar-right>:nth-child(3){grid-column:2/-1}
   .toolbar-right>:nth-child(4){grid-column:1/3}.history-note{grid-column:1/-1;margin-left:0}
 }
+.badge-paused{background:var(--raised);color:var(--mute)}
 </style>

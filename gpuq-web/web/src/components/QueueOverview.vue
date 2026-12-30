@@ -4,15 +4,15 @@
     <p v-if="data&&!data.total">{{ uiText('当前没有排队作业。') }}</p>
     <div v-for="job in data?.oldest" :key="job.id" class="queue-job">
       <router-link :to="'/jobs/'+job.id">{{ job.name }} #{{ job.id }}</router-link>
-      · {{ waitTime(job.created_at) }} · {{ job.hosts.length===1?uiText('只允许一台'):uiText('允许 ')+job.hosts.length+uiText(' 台') }} · {{ job.cpu_only?'CPU':job.gpu_count+uiText(' 卡') }}
+      · {{ waitTime(job.created_at) }} · {{ job.hosts.length===1?uiText('只允许一台'):uiText('允许 ')+job.hosts.length+uiText(' 台') }} · {{ job.cpu_only?'CPU':job.gpu_count+' '+unit('卡',job.gpu_count) }}
       <div>{{ systemMessage(job.current.message) }}</div>
-      <span v-for="h in job.hosts" :key="h.server">{{ h.server }} · {{ uiText(h.reason) }}<template v-if="!job.cpu_only"> {{ uiText('· 空') }} {{ h.available.length }} {{ uiText('卡') }}</template></span>
+      <span v-for="h in job.hosts" :key="h.server">{{ h.server }} · {{ uiText(h.reason) }}<template v-if="!job.cpu_only"> {{ uiText('· 空') }} {{ h.available.length }} {{ unit('卡', h.available.length ) }}</template></span>
     </div>
     <small v-if="data?.total>20">{{ uiText('按提交时间显示最久等待的 20 项') }}</small>
   </details>
 </template>
 <script setup lang="ts">
-import {systemMessage,uiText} from '@/stores/i18n'
+import {systemMessage,unit,uiText} from '@/stores/i18n'
 import {ref,onMounted,onBeforeUnmount} from 'vue'
 import axios from 'axios'
 const data=ref<any>(),error=ref('')

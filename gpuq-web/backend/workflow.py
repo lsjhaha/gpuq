@@ -6,14 +6,20 @@ import math
 import re
 import shlex
 from pathlib import PurePosixPath, Path
-from ledger_status import execution_state, evaluation_audit
+from ledger_status import execution_state, evaluation_audit, mark_current
 from experiment_identity import stage_identity
 from native_board import group_key, stage_dir, legacy_events
 from tb_results import AttemptReader, TensorBoardMonitor, accumulator, read_scalars, scalar_result
 from string import Formatter
 
 from flask import Blueprint, current_app, jsonify, request, Response
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
+from paramiko.ssh_exception import SSHException
+import autopilot
+import tempfile
+import os
+from collections import Counter
+from threading import Lock
 from models import Job, Server, db
 from progress_grid import axis_names, build_grid, measurement, validate_progress
 from portability import resolve_server_path
@@ -89,14 +95,16 @@ def validate(plan):
     deps = {}
     for name,spec in stages.items():
         require(NAME.fullmatch(name) and isinstance(spec,dict), "invalid stage")
-        require(spec.get("when","auto") in ("auto","manual"), "when must be auto or manual")
+        require(spec.get("when","auto") in ("auto","manual","checkpoint"), "invalid stage trigger")
         scope_names(spec.get("allowed_servers",hosts),set(hosts))
         needs = spec.get("needs",[])
         require(isinstance(needs,list) and all(isinstance(n,str) and n in stages for n in needs), "unknown dependency")
         deps[name] = set(needs)
         resources = spec.get("resources",{})
-        require(isinstance(resources,dict) and not set(resources)-{"gpu_count","service","gpu_types","min_free_memory_mib"},
-                "resources accepts gpu_count, gpu_types, min_free_memory_mib and service")
+        require(isinstance(resources,dict) and not set(resources)-{"gpu_count","service","gpu_types","min_free_memory_mib","runtime_bound_s"},
+                "resources accepts gpu_count, gpu_types, min_free_memory_mib, runtime_bound_s and service")
+        bound = resources.get("runtime_bound_s",0)
+        require(type(bound) is int and 0<=bound<=9999999, "invalid runtime_bound_s")
         n = resources.get("gpu_count",1)
         require(type(n) is int and n>=0, "gpu_count must be nonnegative")
         if "service" in resources:
@@ -127,6 +135,10 @@ def validate(plan):
             require(spec["result"] in outputs,"result must refer to a declared output")
     stage_identity(plan, {key:values[0] for key,values in matrix.items()})
     validate_progress(plan)
+    automation = any(stage.get("when")=="checkpoint" or "condition" in stage or "retry" in stage
+                     for stage in stages.values())
+    require(not automation or "autopilot" in plan, "stage automation requires top-level autopilot")
+    autopilot.validate_rules(plan, require, finite)
     while deps:
         ready = {n for n,v in deps.items() if not v}
         require(ready,"cyclic stage dependencies")
@@ -160,6 +172,9 @@ def new_job(run, stage, upstream):
         substitutions["inputs."+key] = item["path"]
         if not plan.get("shared_workspace",False):
             scope &= {item["server"]}
+    resume = (stage.attempts or [{}])[-1].get("resume") if "autopilot" in plan else None
+    if resume and not plan.get("shared_workspace",False):
+        scope &= {resume["server"]}
     if not scope:
         stage.state,stage.message = "blocked","上游产物仅在允许范围之外的机器上可读"
         return
@@ -168,6 +183,10 @@ def new_job(run, stage, upstream):
     res = spec.get("resources",{})
     count = res.get("gpu_count",1)
     probes = ["test -r "+shlex.quote(substitutions["inputs."+k]) for k in spec.get("inputs",{})]
+    if resume:
+        probes += ["test -s "+shlex.quote(resume["path"]),
+                   "export GPUQ_RESUME_FROM="+shlex.quote(resume["path"])]
+        sources["$resume"] = dict(resume,job_id=stage.attempts[-1]["job_id"])
     logdir = out + "/tensorboard"
     command = " && ".join([*probes, "mkdir -p -- "+shlex.quote(logdir),
                             "export TENSORBOARD_LOG_DIR="+shlex.quote(logdir), command])
@@ -177,6 +196,7 @@ def new_job(run, stage, upstream):
               io_resource=res.get("service",plan.get("io_resource","")),gpu_count=count,gpu_type="|".join(res.get("gpu_types",[])),min_gpu_memory_mb=res.get("min_free_memory_mib",0),
               verify_imports=plan.get("verify_imports",""),conda_env=plan.get("environment",""),conda_source_server=plan.get("conda_source_server",""),
               conda_policy=plan.get("conda_policy","existing") if plan.get("environment") else "none",
+              notes="gpuq_runtime_bound_s="+str(res["runtime_bound_s"]) if res.get("runtime_bound_s") else "",
               priority=plan.get("priority",0),queue=plan["project"])
     db.session.add(job)
     db.session.flush()
@@ -184,7 +204,7 @@ def new_job(run, stage, upstream):
     stage.attempts = [*(stage.attempts or []),{"job_id":job.id,"output_dir":out,"tensorboard_logdir":logdir,"inputs":sources}]
 
 
-def collect(stage, spec, job):
+def collect(stage, spec, job, folder=None):
     server = Server.query.filter_by(name=job.assigned_server or job.server_name).one()
     out = stage.attempts[-1]["output_dir"]
     artifacts, docs = {}, {}
@@ -211,8 +231,9 @@ def collect(stage, spec, job):
         result[kind] = {**(stage.results or {}).get(kind, {}), **result[kind]}
     stage.results,stage.artifacts,stage.state = result,artifacts,"completed"
     stage.message = ""
-    run = db.session.get(Run, stage.run_id)
-    folder = stage_dir(run, stage) / f"attempt-{len(stage.attempts)}"
+    if folder is None:
+        run = db.session.get(Run, stage.run_id)
+        folder = stage_dir(run, stage) / f"attempt-{len(stage.attempts)}"
     if not any(folder.rglob("events.out.tfevents.*")):
         summary = {"metrics": result["metrics"], "series": dict(result["series"])}
         if stage.job_id:
@@ -234,14 +255,26 @@ def collect_events(stage, run, job, final):
     dest = stage_dir(run, stage) / f"attempt-{len(stage.attempts)}"
     result, finished = monitor.poll(job.id, ssh_manager, server, resolve_server_path(server, logdir), dest, final)
     if result is not None and stage.results != result:
+        if not result.get("metrics") and not result.get("series") and (
+                (stage.results or {}).get("metrics") or (stage.results or {}).get("series")):
+            raise OSError("未读取到已采集的 TensorBoard 数据，保留原结果并重试")
         stage.results = result
     return finished
 
 
 def reconcile():
     """Single scheduler writer. Creating a job and binding it to its stage is one commit."""
-    active = Stage.query.filter(Stage.state.in_(["pending","queued","running","paused","verifying"])).order_by(Stage.id).all()
-    for stage in active:
+    # Archived external reports can contain millions of stages. Their states
+    # are display-only, so only search the indexed IDs of native runs.
+    native = [e["id"] for _,live,_ in run_catalog().values() for e in live if not e["source"]]
+    active = []
+    for start in range(0,len(native),500):
+        active.extend(Stage.query.filter(Stage.run_id.in_(native[start:start+500]),
+            Stage.state.in_(["pending","queued","running","paused","verifying"])).all())
+    busy = Counter()
+    checks = {}
+    # Observe the entire previous wave before deciding to release new work.
+    for stage in sorted(active,key=lambda s:(s.job_id is None,s.id)):
         run = db.session.get(Run,stage.run_id)
         if stage.job_id:
             job = db.session.get(Job,stage.job_id)
@@ -255,12 +288,12 @@ def reconcile():
                         collect(stage,run.plan["stages"][stage.name],job)
                     else:
                         stage.state, stage.message = "verifying", "正在汇集 TensorBoard 输出"
-                except (TimeoutError,ConnectionError,OSError) as exc:
+                except (SSHException,EOFError,OSError) as exc:
                     stage.state,stage.message="verifying",str(exc)
                 except (ValueError,KeyError,TypeError,IndexError) as exc:
                     stage.state,stage.message = "invalid",str(exc)
             else:
-                paused=job.status=="queued" and job.scheduled_after and (job.notes or "").rfind("paused=1") > (job.notes or "").rfind("paused=0")
+                paused=job.status=="queued" and job.is_paused()
                 stage.state,stage.message = ("paused" if paused else job.status),job.last_error or ""
                 if job.status == "running":
                     try:
@@ -274,14 +307,100 @@ def reconcile():
                     except OSError as exc:
                         current_app.extensions["tensorboard_monitor"].discard(job.id)
                         stage.message = (stage.message + " · " if stage.message else "") + str(exc)
+            if job and "autopilot" in run.plan:
+                autopilot.consider_retry(run,stage,job)
+            if stage.state in ("running","queued","paused","verifying"):
+                busy[stage.run_id]+=1
             continue
-        needs = run.plan["stages"][stage.name].get("needs",[])
-        parents = {s.name:s for s in Stage.query.filter_by(run_id=run.id,variant=stage.variant).filter(Stage.name.in_(needs)).all()}
-        if all(parents[n].state=="completed" for n in needs):
-            new_job(run,stage,parents)
-        else:
+        spec=run.plan["stages"][stage.name]
+        needs=spec.get("needs",[])
+        parents = {s.name:s for s in Stage.query.filter_by(run_id=run.id,variant=stage.variant).filter(Stage.name.in_(needs)).all()} if needs else {}
+        if any(p.state=="not_applicable" for p in parents.values()):
+            stage.state,stage.message="not_applicable","上游条件未满足"
+            continue
+        automated="autopilot" in run.plan
+        if automated and (reason:=autopilot.admission(run,busy[run.id])):
+            stage.message=reason
+            continue
+        if automated and spec.get("when")=="checkpoint":
+            parents=autopilot.checkpoint_sources(spec,parents,run.plan,Job,checks)
+            if parents is None:
+                stage.message="等待上游检查点及 .ready 标记"
+                continue
+        elif not all(parents[n].state=="completed" for n in needs):
             stage.message="等待上游："+"、".join(f"{name} ({parent.state})" for name,parent in parents.items() if parent.state!="completed")
+            continue
+        if automated and (rule:=spec.get("condition")):
+            value=stage_results(parents[rule["stage"]],False).get("metrics",{}).get(rule["metric"])
+            if not finite(value):
+                stage.state,stage.message="blocked","条件所需的上游指标缺失："+rule["metric"]
+                continue
+            if not autopilot.OPS[rule["op"]](value,rule["value"]):
+                stage.state,stage.message="not_applicable",f"分支条件未满足：{rule['metric']} = {value}"
+                continue
+        new_job(run,stage,parents)
+        if stage.job_id:
+            busy[run.id]+=1
     db.session.commit()
+
+
+class LedgerResults:
+    """Keep only scalar summaries and last curve samples, never entire series."""
+    def __init__(self):
+        self.lock = Lock()
+        self.values = {}
+
+    def compact(self, raw):
+        if not raw:
+            return {}
+        if len(raw) < 16384:
+            return json.loads(raw) or {}
+        key = hashlib.sha256(raw).digest()
+        with self.lock:
+            cached = self.values.get(key)
+        if cached is not None:
+            return cached
+        summary = json.loads(raw) or {}
+        if summary.get("series"):
+            summary["series"] = {name: points[-1:] for name,points in summary["series"].items()}
+        if len(json.dumps(summary)) <= 32768:
+            with self.lock:
+                if len(self.values) >= 512:
+                    self.values.pop(next(iter(self.values)))
+                self.values[key] = summary
+        return summary
+
+
+def ledger_records(records):
+    """Batch stage, job and explicit metric lookups for the requested runs."""
+    from collections import defaultdict
+    from sqlalchemy import LargeBinary, cast, func, and_
+    from sqlalchemy.orm import Load
+    cache = current_app.extensions.setdefault("ledger_results", LedgerResults())
+    data = []
+    for offset in range(0, len(records), 100):
+        batch = records[offset:offset+100]
+        pairs = defaultdict(list)
+        query = db.session.query(Stage,Job,cast(Stage.results,LargeBinary)).options(
+            Load(Stage).defer(Stage.results),
+            Load(Job).lazyload(Job.tags),
+            Load(Job).load_only(Job.status,Job.paused,Job.scheduled_after,Job.notes,Job.assigned_server,Job.progress_observed,Job.progress_current,Job.progress_total)
+        ).outerjoin(Job, Stage.job_id == Job.id).filter(Stage.run_id.in_([r.id for r in batch]))
+        job_ids = set()
+        for stage, job, raw in query.order_by(Stage.id).yield_per(64):
+            pairs[stage.run_id].append((stage,job,cache.compact(raw)))
+            if stage.job_id:
+                job_ids.add(stage.job_id)
+        uploaded = defaultdict(dict)
+        ids = list(job_ids)
+        for start in range(0,len(ids),500):
+            latest = db.session.query(Scalar.job_id,Scalar.name,func.max(Scalar.step).label("step")).filter(
+                Scalar.job_id.in_(ids[start:start+500])).group_by(Scalar.job_id,Scalar.name).subquery()
+            for point in Scalar.query.join(latest, and_(Scalar.job_id==latest.c.job_id,
+                    Scalar.name==latest.c.name,Scalar.step==latest.c.step)).order_by(Scalar.step):
+                uploaded[point.job_id][point.name] = {point.step: point.value}
+        data.extend(encoded(r,False,pairs[r.id],uploaded) for r in batch)
+    return data
 
 
 def stage_results(stage, full):
@@ -295,11 +414,15 @@ def stage_results(stage, full):
         latest = db.session.query(Scalar.name,func.max(Scalar.step).label("step")).filter_by(
             job_id=stage.job_id).group_by(Scalar.name).subquery()
         query = query.join(latest,and_(Scalar.name==latest.c.name,Scalar.step==latest.c.step))
-    series = dict(results.get("series",{}))
-    metrics = dict(results.get("metrics",{}))
     uploaded = {}
     for point in query.order_by(Scalar.step):
         uploaded.setdefault(point.name,{})[point.step] = point.value
+    return merge_samples(results,uploaded,full)
+
+
+def merge_samples(results, uploaded, full):
+    series = dict(results.get("series",{}))
+    metrics = dict(results.get("metrics",{}))
     for name,points in uploaded.items():
         previous = series.get(name,[])
         if not full and previous:
@@ -311,24 +434,32 @@ def stage_results(stage, full):
     return results
 
 
-def row(s, job, rule, series_detail=True):
+def row(s, job, rule, series_detail=True, compact=None, samples=None):
     wait = current_app.extensions["scheduler"].explain_job(job) if series_detail and job and job.status=="queued" else {}
-    results=stage_results(s,series_detail)
+    if compact is None:
+        results = stage_results(s,series_detail)
+    else:
+        results = dict(compact)
+        if s.job_id:
+            merge_samples(results, samples.get(s.job_id,{}), False)
     progress=measurement(s,job,rule or {},results)
     if not series_detail:
         results.pop("series",None)
-    public_state = execution_state(s.state, s.message)
-    return {"execution_state":public_state,"applicable":public_state!="not_applicable","progress":progress,"id":s.id,"variant":s.variant,"name":s.name,"params":s.params,"state":s.state.removeprefix("snapshot_"),
+    state = "paused" if job and job.is_paused() else s.state
+    public_state = execution_state(state, s.message)
+    return {"execution_state":public_state,"applicable":public_state!="not_applicable","progress":progress,"id":s.id,"variant":s.variant,"name":s.name,"params":s.params,"state":state.removeprefix("snapshot_"),
             "job_id":s.job_id,"attempts":s.attempts,"artifacts":s.artifacts,"results":results,
             "server":job.assigned_server if job else "", "message":s.message or wait.get("message","")}
 
 
-def encoded(run, series_detail=True):
+def encoded(run, series_detail=True, pairs=None, samples=None):
     specs = run.plan.get("stages", {})
-    pairs = db.session.query(Stage, Job).outerjoin(Job, Stage.job_id == Job.id).filter(Stage.run_id == run.id).order_by(Stage.id)
+    if pairs is None:
+        query = db.session.query(Stage, Job).outerjoin(Job, Stage.job_id == Job.id).filter(Stage.run_id == run.id)
+        pairs = ((s,job,None) for s,job in query.order_by(Stage.id))
     column = axis_names(run.plan)[1]
     per_column = run.plan.get("progress_by_column", {})
-    stages = [row(s,job,per_column.get((s.params or {}).get(column), specs.get(s.name, {}).get("progress")),series_detail) for s,job in pairs]
+    stages = [row(s,job,per_column.get((s.params or {}).get(column), specs.get(s.name, {}).get("progress")),series_detail,compact,samples) for s,job,compact in pairs]
     for stage in stages:
         stage["identity"] = stage_identity(run.plan, stage["params"])
         stage["input_refs"] = specs.get(stage["name"], {}).get("inputs", {})
@@ -350,13 +481,42 @@ def bad(exc):
 
 @bp.get("/agent-guide")
 def agent_guide():
-    guide = Path(__file__).resolve().parents[1] / "skills/gpuq-experiments/SKILL.md"
+    name = "AUTOPILOT.md" if request.args.get("topic")=="autopilot" else "SKILL.md"
+    guide = Path(__file__).resolve().parents[1] / "skills/gpuq-experiments" / name
     return Response(guide.read_text(encoding="utf-8"), mimetype="text/markdown")
+
+
+@bp.get("/schedule/frames")
+def schedule_frames():
+    planner = current_app.extensions["scheduler"].planner
+    data = planner.frames.read(history=request.args.get("history")=="1")
+    data.update(mode=planner.mode, error=bool(planner.report.get("error")))
+    res = jsonify(data)
+    res.cache_control.no_cache = True
+    res.add_etag()
+    return res.make_conditional(request)
+
+
+@bp.get("/schedule")
+def schedule_report():
+    planner = current_app.extensions["scheduler"].planner
+    return jsonify(planner.report or {"mode":planner.mode,"engine":"initializing","jobs":[],"hosts":[]})
+
+
+OPERATIONS = {
+    "changes": "GET /api/v2/ops/changes",
+    "compatibility": "POST /api/v2/ops/compatibility",
+    "summary": "GET /api/v2/ops/summary",
+    "frames": "GET /api/v2/ops/frames",
+    "recovery": "GET /api/v2/ops/recovery",
+    "inspect": "GET /api/v2/ops/jobs/{id}/inspect",
+    "job_lookup": "GET /api/jobs/by-key?key={key}",
+}
 
 
 @bp.get("/capabilities")
 def capabilities():
-    return jsonify(version=2,mode=MODE,quickstart="/api/v2/quickstart",queue="/api/v2/queue",evaluation_audit="/api/v2/runs/{id}/audit",scopes=[s.name for s in Server.query.all()],
+    return jsonify(version=2,mode=MODE,operations=OPERATIONS,autopilot={"guide":"/api/v2/agent-guide?topic=autopilot","paused":"/api/v2/runs/paused","resume":"POST /api/v2/runs/{id}/resume","triggers":["checkpoint","condition","retry"]},quickstart="/api/v2/quickstart",queue="/api/v2/queue",schedule="GET /api/v2/schedule",evaluation_audit="/api/v2/runs/{id}/audit",scopes=[s.name for s in Server.query.all()],
                    agent_guide="/api/v2/agent-guide",openapi="/api/v2/openapi.json",example="/api/v2/example",preview="POST /api/v2/plans/preview",submit="POST /api/v2/runs",
                    lookup="/api/v2/submissions/by-key?key={key}",placement="GET /api/v2/jobs/{id}/explain",
                    fleet={"free":"GET /api/gpus/available","inventory":"GET /api/resources","mode":"GET or PUT /api/scheduler/mode","jobs":"GET or POST /api/jobs","preflight":"GET /api/resources/preflight","conda":"GET or POST /api/conda/migrations"},manual_eval="POST /api/v2/runs/{id}/evaluate",headers={"Idempotency-Key":"required for submission"},status="GET /api/v2/runs/{id}",compact_progress="GET /api/v2/runs/{id}/progress (If-None-Match)",ledger="GET /api/v2/ledger?project=...&protocol=...",
@@ -368,7 +528,7 @@ def capabilities():
 
 @bp.get("/quickstart")
 def quickstart():
-    return jsonify(mode=MODE, example="/api/v2/example", preview="/api/v2/plans/preview", commands=[
+    return jsonify(mode=MODE, operations=OPERATIONS, example="/api/v2/example", preview="/api/v2/plans/preview", commands=[
         "gpuq-web example > experiment.json",
         "gpuq-web plan experiment.json",
         "gpuq-web run experiment.json --key PROJECT/EXPERIMENT/VERSION",
@@ -431,42 +591,105 @@ def preview():
         options=inventory.recommend(count,types,res.get("min_free_memory_mib",0),allowed_servers=set(names)) if count else [
             {"server":s["server"]} for s in inventory.snapshot() if s["server"] in names and not s.get("stale") and s["status"]=="online" and s.get("schedule_enabled")]
         stages[name]={"inputs":spec.get("inputs",{}),"needs":spec.get("needs",[]),"allowed":names,"resource_ready":[r["server"] for r in options]}
-    return jsonify(matrix=data.get("matrix",{}),total_stages=len(variants)*len(stages),cells=variants[:8],combinations=len(variants), stages=stages, example_identity=stage_identity(data, variants[0]))
+    return jsonify(autopilot=data.get("autopilot"),matrix=data.get("matrix",{}),total_stages=len(variants)*len(stages),cells=variants[:8],combinations=len(variants), stages=stages, example_identity=stage_identity(data, variants[0]))
+
+
+@bp.errorhandler(OperationalError)
+def unavailable_database(exc):
+    db.session.rollback()
+    if "locked" in str(exc.orig).lower() or "busy" in str(exc.orig).lower():
+        return jsonify(error="数据库正在写入，请使用同一幂等键重试",retryable=True),503,{"Retry-After":"2"}
+    raise exc
+
+
+def prior_submission(run,plan,digest):
+    if run.digest!=digest or list(run.plan.get("matrix",{}))!=list(plan.get("matrix",{})):
+        return jsonify(error="idempotency key already used for another manifest"),409
+    return jsonify(encoded(run))
+
+
+def prepare_adoption(stage,spec,record,dest):
+    from types import SimpleNamespace
+    stage.attempts=[{"output_dir":record["output_dir"],"source":"import"}]
+    server = Server.query.filter_by(name=record["server"]).one()
+    stage.results = AttemptReader(dest).scan(ssh_manager, server, resolve_server_path(server, record["output_dir"]+"/tensorboard"))
+    require(spec.get("outputs") or any(dest.rglob("events.out.tfevents.*")), "no declared artifacts or TensorBoard events to adopt")
+    collect(stage,spec,SimpleNamespace(assigned_server=server.name),folder=dest)
 
 
 @bp.post("/runs")
 def submit():
+    from contextlib import nullcontext
     plan,variants,adopted=payload()
     token=request.headers.get("Idempotency-Key","")
     require(0<len(token)<=160,"Idempotency-Key required")
     digest=hashlib.sha256(json.dumps(plan,sort_keys=True).encode()).hexdigest()
+    existing=Run.query.filter_by(token=token).first()
+    if existing:
+        return prior_submission(existing,plan,digest)
     run=Run(token=token,digest=digest,plan=plan)
-    db.session.add(run)
-    try:
-        db.session.flush()
-        for i,params in enumerate(variants):
-            for name,spec in plan["stages"].items():
-                state="manual" if spec.get("when")=="manual" else "pending"
-                stage=Stage(run_id=run.id,variant=i,name=name,params=params,state=state)
-                db.session.add(stage)
-                if (i,name) in adopted:
-                    from types import SimpleNamespace
-                    record=adopted[i,name]
-                    stage.attempts=[{"output_dir":record["output_dir"],"source":"import"}]
-                    server = Server.query.filter_by(name=record["server"]).one()
-                    dest = stage_dir(run, stage) / "attempt-1"
-                    stage.results = AttemptReader(dest).scan(ssh_manager, server, resolve_server_path(server, record["output_dir"]+"/tensorboard"))
-                    require(spec.get("outputs") or any(dest.rglob("events.out.tfevents.*")), "no declared artifacts or TensorBoard events to adopt")
-                    collect(stage,spec,SimpleNamespace(assigned_server=record["server"]))
-        db.session.commit()
-    except IntegrityError:
-        db.session.rollback()
-        existing=Run.query.filter_by(token=token).one()
-        if existing.digest!=digest or list(existing.plan.get("matrix",{}))!=list(plan.get("matrix",{})):
-            return jsonify(error="idempotency key already used for another manifest"),409
-        return jsonify(encoded(existing))
+    root=Path(current_app.config["TENSORBOARD_ROOT"])
+    if adopted:
+        root.mkdir(parents=True,exist_ok=True)
+    # Stage remote files on the same filesystem before taking SQLite's
+    # writer lock. A duplicate request never needs the remote host again.
+    with tempfile.TemporaryDirectory(dir=root,prefix=".adopt-") if adopted else nullcontext() as tmp:
+        prepared={}
+        for (i,name),record in adopted.items():
+            stage=Stage(variant=i,name=name,params=variants[i])
+            dest=Path(tmp)/str(i)/name
+            try:
+                prepare_adoption(stage,plan["stages"][name],record,dest)
+            except (OSError, SSHException, EOFError, RuntimeError) as exc:
+                return jsonify(error=f"暂时无法采集已有结果 {name} ({type(exc).__name__})",retryable=True),503,{"Retry-After":"5"}
+            except (KeyError,IndexError,TypeError) as exc:
+                raise ValueError(f"invalid adopted output for {name}") from exc
+            prepared[i,name]=(stage,dest)
+        db.session.add(run)
+        try:
+            db.session.flush()
+            for i,params in enumerate(variants):
+                for name,spec in plan["stages"].items():
+                    if (i,name) in prepared:
+                        stage=prepared[i,name][0]
+                        stage.run_id=run.id
+                    else:
+                        state="manual" if spec.get("when")=="manual" else "pending"
+                        stage=Stage(run_id=run.id,variant=i,name=name,params=params,state=state)
+                    db.session.add(stage)
+            for stage,tmpdest in prepared.values():
+                if tmpdest.exists():
+                    dest=stage_dir(run,stage)/"attempt-1"
+                    dest.parent.mkdir(parents=True,exist_ok=True)
+                    os.replace(tmpdest,dest)
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            existing=Run.query.filter_by(token=token).first()
+            if not existing:
+                raise
+            return prior_submission(existing,plan,digest)
     current_app.extensions["scheduler"].wake()
     return jsonify(encoded(run)),201
+
+
+@bp.get("/runs/paused")
+def paused_runs():
+    C=autopilot.RunControl
+    rows=db.session.query(Run,C.reason).join(C,C.run_id==Run.id).filter(C.reason!="").order_by(Run.id.desc())
+    return jsonify(runs=[dict(id=r.id,project=r.plan["project"],experiment=r.plan["experiment"],reason=reason)
+                         for r,reason in rows])
+
+
+@bp.post("/runs/<int:key>/resume")
+def resume_run(key):
+    db.get_or_404(Run,key)
+    C=autopilot.RunControl
+    changed=C.query.filter(C.run_id==key,C.reason!="").update({"reason":"","failures":{}})
+    db.session.commit()
+    if changed:
+        current_app.extensions["scheduler"].wake()
+    return jsonify(resumed=bool(changed))
 
 
 @bp.get("/runs")
@@ -480,9 +703,9 @@ def runs():
             q=q.filter(expr==request.args[k])
     if request.args.get("view")=="ledger" and request.args.get("native")=="1":
         require("project" in request.args and "protocol" in request.args, "project and protocol required")
-        ids = [entry["id"] for entry in ledger_index(request.args["project"],request.args["protocol"])
+        ids = [entry["id"] for entry in ledger_index(request.args["project"],request.args["protocol"], current=True)
                if not entry["source"] and (not request.args.get("family") or entry["family"]==request.args["family"])]
-        q=q.filter(Run.id.in_(ids))
+        return jsonify(ledger_records(Run.query.filter(Run.id.in_(ids)).order_by(Run.id.desc()).all()))
     data=[encoded(r,request.args.get("view")!="ledger") for r in q.order_by(Run.id.desc())]
     if request.args.get("view")=="chart":
         for r in data:
@@ -499,63 +722,86 @@ def runs():
     return jsonify(data)
 
 
-def ledger_index(project, protocol, *, activity=False):
-    """Read only identity fields. Archived snapshots can contain megabytes of provenance."""
-    from sqlalchemy import func
-    plan = Run.plan
-    scope = db.session.query(Run.id, plan["experiment"].as_string(),
-        plan["snapshot"]["source"].as_string(), plan["snapshot"]["as_of"].as_string(),
-        plan["matrix"], plan["progress_view"]).filter(
-        plan["project"].as_string() == project,
-        func.coalesce(plan["protocol"].as_string(), "default") == protocol)
-    entries = []
-    for key, name, source, stamp, dims, view in scope.order_by(Run.id.desc()):
-        shape = None if source else (axis_names({"matrix": dims or {}, "progress_view": view or {}}), sorted(dims or {}))
-        family = hashlib.sha256(json.dumps([project, protocol, name, source, shape], ensure_ascii=False).encode()).hexdigest()[:32]
-        entries.append({"id":key, "experiment":name, "source":source, "as_of":stamp, "family":family})
-        if activity:
-            if source:
-                entries[-1]["planned"] = math.prod(map(len, (dims or {}).values()))
-            else:
-                entries[-1]["axes"] = list(dims or {})
-    mark_current(entries)
-    if activity:
-        counts = activity_counts(entries, "family")
-        for entry in entries:
-            entry.pop("planned", None)
-            if entry["current"]:
-                entry["activity"] = counts[entry["family"]]
-    return entries
+class RunCatalog:
+    """Index immutable submissions once. Never cache job status, progress or scores."""
+    def __init__(self):
+        self.lock = Lock()
+        self.scopes = {}
+        self.last_id = 0
+        self.size = 0
+
+    def read(self):
+        # GPUQ only appends run plans. Changes to existing jobs are in stage/jobs.
+        # Publish a new mapping so another reader never sees a partial update.
+        from sqlalchemy import func
+        with self.lock:
+            newest = db.session.query(func.max(Run.id)).scalar() or 0
+            size = db.session.query(func.count()).select_from(Run).scalar()
+            if newest == self.last_id and size == self.size:
+                return self.scopes
+            start = self.last_id if newest > self.last_id and size > self.size else 0
+            fields = func.json_extract(Run.plan, "$.project", "$.protocol", "$.experiment",
+                                       "$.snapshot.source", "$.snapshot.as_of", "$.matrix", "$.progress_view")
+            changes = {}
+            for key, raw in db.session.query(Run.id, fields).filter(
+                    Run.id > start, Run.id <= newest).order_by(Run.id.desc()):
+                project, protocol, name, source, stamp, dims, view = json.loads(raw)
+                scope = (project, protocol or "default")
+                dims = dims or {}
+                shape = None if source else (axis_names({"matrix":dims,"progress_view":view or {}}),sorted(dims))
+                family = hashlib.sha256(json.dumps([*scope,name,source,shape],ensure_ascii=False).encode()).hexdigest()[:32]
+                entry = dict(id=key,experiment=name,source=source,as_of=stamp,family=family)
+                if source:
+                    entry["planned"] = math.prod(map(len,dims.values()))
+                else:
+                    entry["axes"] = list(dims)
+                changes.setdefault(scope,[]).append(entry)
+            scopes = self.scopes.copy() if start else {}
+            for scope, entries in changes.items():
+                if scope in scopes:
+                    entries.extend(dict(old) for old in scopes[scope][0])
+                mark_current(entries)
+                live = [e for e in entries if e["current"]]
+                scopes[scope] = entries, live, Counter(e["family"] for e in entries)
+            self.scopes = dict(sorted(scopes.items(),key=lambda pair:-pair[1][0][0]["id"]))
+            self.last_id, self.size = newest, size
+            return self.scopes
 
 
-def mark_current(entries):
-    """Entries arrive newest ID first. A delayed snapshot may have an older source clock."""
-    from datetime import datetime
-    current = {}
-    for entry in entries:
-        if not entry["source"]:
-            entry["current"] = True
-            continue
-        try:
-            stamp = datetime.fromisoformat(entry["as_of"].strip().replace("Z","+00:00"))
-            stamp = stamp.timestamp() if stamp.tzinfo else None
-        except (ValueError, AttributeError):
-            stamp = None
-        family = entry["family"]
-        prior = current.get(family)
-        if prior is None or (stamp is not None and prior[0] is not None and stamp>prior[0]):
-            current[family] = stamp,entry["id"]
-        entry["current"] = False
-    for entry in entries:
-        if entry["source"]:
-            entry["current"] = current[entry["family"]][1] == entry["id"]
+def run_catalog():
+    return current_app.extensions.setdefault("gpuq_catalog", RunCatalog()).read()
+
+
+def ledger_index(project, protocol, *, activity=False, current=False, family=None):
+    history, live, versions = run_catalog().get((project,protocol), ([],[],{}))
+    selected = live if current else history
+    if family:
+        selected = [e for e in selected if e["family"] == family]
+    sizes = Counter() if current and activity else None
+    counts = activity_counts(selected, "family", sizes) if activity else {}
+    result = []
+    for item in selected:
+        entry = dict(item)
+        entry.pop("planned",None)
+        if not activity:
+            entry.pop("axes",None)
+        elif item["current"]:
+            entry["activity"] = counts[item["family"]]
+        if current:
+            entry["versions"] = versions[item["family"]]
+            if sizes is not None:
+                entry["stage_count"] = sizes[item["id"]]
+        result.append(entry)
+    return result
 
 
 @bp.get("/ledger")
 def ledger():
     require(request.args.get("project"),"project is required")
     return jsonify(ledger_index(request.args["project"], request.args.get("protocol","default"),
-                                activity=request.args.get("activity") == "1"))
+                                activity=request.args.get("activity") == "1",
+                                current=request.args.get("current") == "1",
+                                family=request.args.get("family") or None))
 
 
 @bp.get("/runs/<int:key>/progress")
@@ -601,77 +847,89 @@ def audit(key):
     return jsonify(encoded(db.get_or_404(Run,key), False)["evaluation_audit"])
 
 
-def comparison_groups():
-    """Summarize current stages without loading archived metrics or event files."""
-    from sqlalchemy import func
-
-    groups = {}
+def comparison_groups(activity=True):
+    groups = []
     entries = []
-    # One projection for the whole picker, rather than one ledger request per option.
-    fields = func.json_extract(Run.plan, "$.project", "$.protocol", "$.experiment",
-                               "$.snapshot.source", "$.snapshot.as_of", "$.matrix")
-    for key, raw in db.session.query(Run.id, fields).order_by(Run.id.desc()):
-        project, protocol, name, source, stamp, matrix = json.loads(raw)
-        scope = (project, protocol or "default")
-        if scope not in groups:
-            groups[scope] = dict(project=project, protocol=scope[1], count=0,
-                                 tensorboard="/tensorboard/"+group_key(*scope)+"/")
-        groups[scope]["count"] += 1
-        entries.append(dict(id=key, scope=scope, source=source, as_of=stamp,
-                            family=(scope, name, source),
-                            planned=math.prod(map(len, matrix.values())) if source else 0))
-    mark_current(entries)
-    counts = activity_counts(entries, "scope")
-    for scope, group in groups.items():
-        group["activity"] = counts[scope]
-    return list(groups.values())
+    for scope, (history, live, _) in run_catalog().items():
+        groups.append(dict(project=scope[0],protocol=scope[1],count=len(history),
+                           tensorboard="/tensorboard/"+group_key(*scope)+"/"))
+        if activity:
+            entries.extend(dict(item,scope=scope) for item in live)
+    if activity:
+        counts = activity_counts(entries, "scope")
+        for group in groups:
+            group["activity"] = counts[group["project"],group["protocol"]]
+    return groups
 
 
-def activity_counts(entries, group_field):
+def activity_counts(entries, group_field, sizes=None):
     """Use the same stage and coverage rules for both comparison and experiment menus."""
     from collections import Counter, defaultdict
     from sqlalchemy import func
 
     totals = defaultdict(Counter)
     current = {e["id"]: e for e in entries if e["current"]}
-    remaining = {key: e["planned"] for key, e in current.items() if e["source"]}
-    ids = list(current)
-    for start in range(0, len(ids), 500):
-        rows = db.session.query(Stage.run_id, Stage.state, Job.status, func.count(Stage.id)).outerjoin(
-            Job, Stage.job_id == Job.id).filter(Stage.run_id.in_(ids[start:start+500])).group_by(
-            Stage.run_id, Stage.state, Job.status)
-        for key, state, job_status, count in rows:
-            entry = current[key]
-            if key in remaining:
-                remaining[key] -= count
-            counts = totals[entry[group_field]]
-            if state == "snapshot_not_applicable":
+    # External publications are immutable. Only newly published versions need
+    # their potentially large matrix scanned. Live job activity is never cached.
+    cache = current_app.extensions.setdefault("snapshot_counts", {})
+    pending = []
+    for key,entry in current.items():
+        if entry["source"] and key in cache:
+            count,summary = cache[key]
+            totals[entry[group_field]].update(summary)
+            if sizes is not None:
+                sizes[key] = count
+        else:
+            pending.append(key)
+    for start in range(0,len(pending),500):
+        batch=pending[start:start+500]
+        grouped=defaultdict(Counter)
+        seen=Counter()
+        # Old publications can encode N/A in the message. Read just that
+        # column when required, using exactly the matrix's normalization.
+        from sqlalchemy import case
+        note=case((Stage.state=="snapshot_observed",Stage.message),else_="")
+        rows = db.session.query(Stage.run_id,Stage.state,Job.status,Job.paused,note,
+            func.count(Stage.id)).outerjoin(Job,Stage.job_id==Job.id).filter(
+                Stage.run_id.in_(batch)).group_by(Stage.run_id,Stage.state,Job.status,Job.paused,note)
+        for key,state,status,paused,message,count in rows:
+            seen[key]+=count
+            if execution_state(state,message)=="not_applicable":
                 continue
-            if state in ("running", "queued") and job_status:
-                state = job_status if job_status in ("running", "queued") else "verifying"
-            if state not in ("running", "queued", "snapshot_running", "snapshot_queued", "completed"):
-                state = "unfinished"
-            counts[state] += count
-    for key, missing in remaining.items():
-        if missing > 0:
-            totals[current[key][group_field]]["unfinished"] += missing
+            if state in ("running","queued","paused") and status:
+                if status=="queued" and paused:
+                    state="paused"
+                else:
+                    state=status if status in ("running","queued") else "verifying"
+            if state not in ("running","queued","snapshot_running","snapshot_queued","completed"):
+                state="unfinished"
+            grouped[key][state]+=count
+        for key in batch:
+            entry=current[key]
+            if sizes is not None:
+                sizes[key]=seen[key]
+            if entry["source"]:
+                missing=entry["planned"]-seen[key]
+                if missing>0:
+                    grouped[key]["unfinished"]+=missing
+                if len(cache)>=4096:
+                    cache.clear()
+                cache[key]=seen[key],dict(grouped[key])
+            totals[entry[group_field]].update(grouped[key])
     return totals
 
 
 @bp.get("/groups")
 def groups():
-    if request.args.get("activity") == "1":
-        return jsonify(comparison_groups())
-    from sqlalchemy import func
-    project=Run.plan["project"].as_string()
-    protocol=func.coalesce(Run.plan["protocol"].as_string(),"default")
-    records=db.session.query(project,protocol,func.count(Run.id)).group_by(project,protocol).order_by(func.max(Run.id).desc()).all()
-    return jsonify([{"project":p,"protocol":v,"count":n,"tensorboard":"/tensorboard/"+group_key(p,v)+"/"} for p,v,n in records])
+    return jsonify(comparison_groups(request.args.get("activity") == "1"))
 
 
 @bp.get("/runs/<int:key>")
 def run_detail(key):
-    return jsonify(encoded(db.get_or_404(Run,key), request.args.get("view")!="ledger"))
+    record = db.get_or_404(Run,key)
+    if request.args.get("view") == "ledger":
+        return jsonify(ledger_records([record])[0])
+    return jsonify(encoded(record))
 
 
 @bp.post("/stages/<int:key>/retry")
@@ -776,33 +1034,37 @@ def store_import(data, raw_events=None):
     token=request.headers.get("Idempotency-Key","")
     require(0<len(token)<=160,"Idempotency-Key required")
     digest=hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
-    run=Run(plan=plan,token=token,digest=digest)
-    db.session.add(run)
+    run=Run.query.filter_by(token=token).first()
+    if run is None:
+        run=Run(plan=plan,token=token,digest=digest)
+        db.session.add(run)
+        try:
+            db.session.flush()
+            for stage in stages:
+                stage.run_id=run.id
+                db.session.add(stage)
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            run=Run.query.filter_by(token=token).first()
+            if run is None:
+                raise
+    if run.digest!=digest or list(run.plan.get("matrix",{}))!=list(plan.get("matrix",{})):
+        return jsonify(error="conflicting import key"),409
+    # Never hold SQLite's writer lock while creating events. A retry with
+    # the same key can finish a publication interrupted after DB commit.
     try:
-        db.session.flush()
-        for stage in stages:
-            stage.run_id=run.id
-            db.session.add(stage)
-        if not matrix_import:
-            folder = stage_dir(run,stages[0])
-            if raw_events is None:
-                legacy_events(folder, result)
-            else:
-                folder.mkdir(parents=True, exist_ok=True)
-                temp = folder / ".upload"
-                temp.write_bytes(raw_events)
-                temp.replace(folder / "events.out.tfevents.import")
-        db.session.commit()
-    except IntegrityError:
-        db.session.rollback()
-        run=Run.query.filter_by(token=token).one()
-        if run.digest!=digest or list(run.plan.get("matrix",{}))!=list(plan.get("matrix",{})):
-            return jsonify(error="conflicting import key"),409
-    if matrix_import:
-        # Publish after the DB commit, including on idempotent retries. Existing
-        # TensorBoard instances discover the new files during their next scan.
         for stage in Stage.query.filter_by(run_id=run.id):
-            legacy_events(stage_dir(run,stage) / "summary",stage.results)
+            folder=stage_dir(run,stage)
+            if raw_events is None:
+                legacy_events(folder/"summary" if matrix_import else folder,stage.results)
+            else:
+                folder.mkdir(parents=True,exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=folder,delete=False) as pending:
+                    pending.write(raw_events)
+                os.replace(pending.name,folder / "events.out.tfevents.import")
+    except OSError:
+        return jsonify(error="已保存结果，TensorBoard 文件待重试",id=run.id,retryable=True),503,{"Retry-After":"5"}
     return jsonify(encoded(run))
 
 
@@ -826,7 +1088,7 @@ def candidates_for(job, inventory, hosts=None):
         available=[g["gpu_index"] for g in matching if g.get("schedulable") and
                    g["mem_total"]-g["mem_used"]>=int(job.min_gpu_memory_mb or 0)]
         pinned = set(job.requested_gpu_list()) if job.placement_mode=="pinned" else set()
-        if job.placement_mode=="pinned" and (job.requested_gpus or job.gpus)=="all":
+        if job.placement_mode=="pinned" and (job.requested_gpus or job.gpus or "").strip().lower()=="all":
             pinned={g["gpu_index"] for g in host.get("gpus",[])}
         if (allowed and name not in allowed) or name in excluded: reason="范围外"
         elif host["status"]!="online" or host.get("stale"): reason="离线或采样过期"
@@ -844,14 +1106,15 @@ def candidates_for(job, inventory, hosts=None):
 def queue_overview():
     inventory = current_app.extensions["resource_inventory"]
     hosts = inventory.snapshot()
-    query = Job.query.filter_by(status="queued")
+    queued = Job.query.filter_by(status="queued")
+    query = queued.filter(Job.paused.is_(False))
     jobs = query.order_by(Job.created_at,Job.id).limit(20)
     items = []
     for job in jobs:
         options = [h for h in candidates_for(job,inventory,hosts) if h["reason"]!="范围外"]
         items.append(dict(id=job.id,name=job.name,created_at=job.created_at.isoformat()+"Z", cpu_only=job.cpu_only,
                           gpu_count=job.gpu_count, hosts=options, current=current_app.extensions["scheduler"].explain_job(job)))
-    return jsonify(total=query.count(),oldest=items)
+    return jsonify(total=query.count(),paused=queued.filter(Job.paused.is_(True)).count(),oldest=items)
 
 
 @bp.get("/jobs/<int:key>/explain")
@@ -927,6 +1190,8 @@ def openapi():
               "additionalProperties":{"type":"object","required":["command"],"properties":{"command":{"type":"string"},
               "needs":{"type":"array","items":{"type":"string"}},"resources":{"type":"object"},"outputs":{"type":"object"}}}}}}
     props=manifest["properties"]
+    props["autopilot"]={"type":"object","additionalProperties":False,"properties":{
+        key:{"type":"integer","minimum":1,"maximum":1000} for key in ("max_in_flight","pause_after_failures")}}
     props["identity"]={"type":"object","additionalProperties":False,"properties":{
         "setting":{"type":"string","description":"Exact project setting name; matrix placeholders allowed."},
         "config":{"type":"string","description":"Project config path, optionally templated with matrix values."}}}
@@ -955,9 +1220,15 @@ def openapi():
         adopt={"type":"array","items":{"type":"object","required":["variant","stage","server","output_dir"],
             "properties":{"variant":{"type":"integer","minimum":0},"stage":string,"server":string,"output_dir":string}}})
     stage_props=props["stages"]["additionalProperties"]["properties"]
-    stage_props.update(when={"enum":["auto","manual"]},allowed_servers={"type":"array","items":string},
+    stage_props.update(condition={"type":"object","required":["stage","metric","op","value"],"properties":{
+        "stage":string,"metric":string,"op":{"enum":list(autopilot.OPS)},"value":{"type":"number"}}},
+        retry={"type":"object","required":["max_retries","exit_codes"],"properties":{
+        "max_retries":{"type":"integer","minimum":1,"maximum":3},"exit_codes":{"type":"array","items":integer},
+        "resume_from":string}},
+        when={"enum":["auto","manual","checkpoint"]},allowed_servers={"type":"array","items":string},
         resources={"type":"object","additionalProperties":False,"properties":{"gpu_count":{"type":"integer","minimum":0},
-            "gpu_types":{"type":"array","items":string},"min_free_memory_mib":{"type":"integer","minimum":0},"service":string}},
+            "gpu_types":{"type":"array","items":string},"min_free_memory_mib":{"type":"integer","minimum":0},"service":string,
+            "runtime_bound_s":{"type":"integer","minimum":0,"maximum":9999999}}},
         outputs={"type":"object","additionalProperties":string},result=string,
         metrics={"type":"object","additionalProperties":{"type":"object","required":["from","json_pointer"],
             "properties":{"from":string,"json_pointer":string}}})
@@ -983,10 +1254,24 @@ def openapi():
             if name=="find_submission" and "{key}" not in path:
                 op["operationId"]="lookup_by_query"
                 params.append({"name":"key","in":"query","required":True,"schema":string})
-            queries={"ledger":["project","protocol"],"runs":["project","protocol","view"],"run_detail":["view"],
-                     "compact_progress":["follow"]}
+            queries={"ledger":["project","protocol","current","activity","family"],
+                     "runs":["project","protocol","view","native","family"],"run_detail":["view"],
+                     "groups":["activity"],"agent_guide":["topic"],"schedule_frames":["history"],
+                     "compact_progress":["follow"],"changes":["since","project","events"],
+                     "frames":["before","limit"],"usage":["days"]}
+            typed={"days":{"type":"integer","enum":[1,7,30]},"limit":{"type":"integer","minimum":1,"maximum":80},
+                   "since":{"type":"integer","minimum":0}}
             for arg in queries.get(name,[]):
-                params.append({"name":arg,"in":"query","required":arg=="project" and name=="ledger","schema":string})
+                params.append({"name":arg,"in":"query","required":arg=="project" and name=="ledger",
+                               "schema":typed.get(arg,string)})
+            if name=="compatibility":
+                names={"type":"array","items":string}
+                probe={"type":"object","anyOf":[{"required":["job_id"]},{"required":["cwd"]}],
+                    "properties":{"job_id":integer,"cwd":string,"probe":{"type":"boolean","default":False},
+                        "gpu_count":integer,"gpu_type":string,"min_gpu_memory_mb":integer,
+                        "require_contiguous":{"type":"boolean"},"allowed_servers":names,"excluded_servers":names,
+                        "conda_env":string,"conda_source_server":string,"output":string,"paths":names}}
+                op["requestBody"]={"required":True,"content":{"application/json":{"schema":probe}}}
             if name=="compact_progress":
                 params.append({"name":"If-None-Match","in":"header","schema":string})
                 op["responses"]["304"]={"description":"Unchanged revision"}

@@ -33,6 +33,8 @@ def dashboard():
     for status in JobStatus:
         counts[status.value] = Job.query.filter_by(status=status.value).count()
 
+    counts["paused"] = Job.query.filter_by(status="queued",paused=True).count()
+    counts["queued"] -= counts["paused"]
     recent_jobs = Job.query.order_by(Job.id.desc()).limit(20).all()
 
     return jsonify({

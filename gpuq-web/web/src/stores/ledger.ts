@@ -40,10 +40,10 @@ export function combineRuns(records:any[]){
     const columns=[...layer.columns.values()]
     const rows=[...layer.rows.entries()].map(([key,label])=>{
       const cells=[...layer.columns.keys()].map(col=>layer.cells.get(key)?.get(col)??null)
-      return {label,cells,applicable:cells.filter(id=>!excluded.has(id)).length,done:cells.filter(id=>completed.has(id)).length}
+      return {label,cells,applicable:cells.filter(id=>id!=null&&!excluded.has(id)).length,done:cells.filter(id=>completed.has(id)).length}
     })
     return {stage:layer.stage,slice:layer.slice,repeat:layers.length>1?index+1:null,rows,columns,
-      applicable:rows.reduce((n,r)=>n+r.applicable,0),excluded:rows.reduce((n,r)=>n+columns.length-r.applicable,0),
+      applicable:rows.reduce((n,r)=>n+r.applicable,0),excluded:rows.reduce((n,r)=>n+r.cells.filter(id=>id!=null&&excluded.has(id)).length,0),
       applicable_rows:rows.filter(r=>r.applicable>0).length,complete_rows:rows.filter(r=>r.applicable>0 && r.done===r.applicable).length,complete_cells:rows.reduce((n,r)=>n+r.done,0)}
   }))
   return {...records[0],stages,grid:{...records[0].grid,sheets}}
